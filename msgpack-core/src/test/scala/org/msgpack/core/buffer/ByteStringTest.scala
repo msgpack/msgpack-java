@@ -44,8 +44,6 @@ class ByteStringTest extends AirSpec:
   test("Unpacking a ByteString's ByteBuffer") {
     test("fail with a regular MessageBuffer") {
 
-      // can't demonstrate with new ByteBufferInput(byteString.asByteBuffer)
-      // as Travis tests run with JDK6 that picks up MessageBufferU
       intercept[RuntimeException] {
         unpackString(new MessageBuffer(byteString.asByteBuffer))
       }

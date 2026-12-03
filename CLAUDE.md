@@ -23,9 +23,6 @@ MessagePack-Java is a binary serialization library that provides a fast and comp
 ./sbt ~test                # Run tests continuously on file changes
 ./sbt testOnly *TestClass  # Run specific test class
 ./sbt "testOnly *TestClass -- -z pattern"  # Run tests matching pattern
-
-# Test with universal buffer mode (for compatibility testing)
-./sbt test -J-Dmsgpack.universal-buffer=true
 ```
 
 ### Code Quality
@@ -53,9 +50,7 @@ Key locations:
 
 ### Buffer Management System
 MessagePack uses an efficient buffer abstraction layer:
-- **MessageBuffer**: Platform-optimized buffer implementations
-  - Uses `sun.misc.Unsafe` for performance when available
-  - Falls back to ByteBuffer on restricted platforms
+- **MessageBuffer**: ByteBuffer-based memory abstraction (no `sun.misc.Unsafe` or other JDK-internal APIs)
 - **MessageBufferInput/Output**: Manages buffer sequences for streaming
 
 ### Jackson Integration
@@ -70,14 +65,6 @@ The msgpack-jackson module provides:
   - Location: `msgpack-core/src/test/scala/`
 - **msgpack-jackson tests**: Written in Java using JUnit
   - Location: `msgpack-jackson/src/test/java/`
-
-## Important JVM Options
-
-For JDK 17+ compatibility, these options are automatically added:
-```
---add-opens=java.base/java.nio=ALL-UNNAMED
---add-opens=java.base/sun.nio.ch=ALL-UNNAMED
-```
 
 ## Code Style Requirements
 - Java code follows Facebook Presto style (enforced by checkstyle)

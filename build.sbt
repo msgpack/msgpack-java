@@ -72,9 +72,7 @@ val buildSettings = Seq[Setting[?]](
   // -release 8 pins scalac's resolution of JDK API calls to the JDK8 surface (e.g.
   // test code calling ByteBuffer.flip() resolves to the inherited Buffer.flip():Buffer
   // rather than JDK9's covariant ByteBuffer.flip():ByteBuffer override, which doesn't
-  // exist on a real JDK8 at runtime -> NoSuchMethodError). Unlike javac's --release,
-  // this doesn't need an ignore-symbol-file escape hatch since test code never touches
-  // JDK-internal APIs the way the main sources' Unsafe usage does.
+  // exist on a real JDK8 at runtime -> NoSuchMethodError).
   scalacOptions ++=
     Seq("-encoding", "UTF-8", "-deprecation", "-unchecked", "-feature", "-release", "8"),
   Test / javaOptions ++= Seq("-ea"),
@@ -144,15 +142,8 @@ lazy val msgpackCore = Project(id = "msgpack-core", base = file("msgpack-core"))
         "org.msgpack.value",
         "org.msgpack.value.impl"
       ),
-    OsgiKeys.importPackage := Seq("!android.os", "!sun.*"),
+    OsgiKeys.importPackage := Seq("!android.os"),
     testFrameworks += new TestFramework("wvlet.airspec.Framework"),
-    Test / javaOptions ++=
-      Seq(
-        // --add-opens is not available in JDK8
-        "-XX:+IgnoreUnrecognizedVMOptions",
-        "--add-opens=java.base/java.nio=ALL-UNNAMED",
-        "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED"
-      ),
     libraryDependencies ++=
       Seq(
         // msgpack-core should have no external dependencies
