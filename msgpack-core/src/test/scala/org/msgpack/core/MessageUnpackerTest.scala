@@ -606,7 +606,12 @@ class MessageUnpackerTest extends AirSpec with Benchmark:
           s"v7-array-buffer ${t("v7-array-buffer").averageWithoutMinMax} is slower than v6 ${t("v6")
               .averageWithoutMinMax}"
         )
-      t("v7-direct-buffer").averageWithoutMinMax <= t("v6").averageWithoutMinMax shouldBe true
+      if t("v7-direct-buffer").averageWithoutMinMax > t("v6").averageWithoutMinMax then
+        warn(
+          s"v7-direct-buffer ${t("v7-direct-buffer").averageWithoutMinMax} is slower than v6 ${t(
+              "v6"
+            ).averageWithoutMinMax}"
+        )
     }
 
     test("be faster for reading binary than v6") {

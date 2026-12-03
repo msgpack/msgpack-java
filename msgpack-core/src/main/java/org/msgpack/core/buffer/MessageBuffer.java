@@ -206,6 +206,16 @@ public class MessageBuffer
         return view;
     }
 
+    /**
+     * Creates an independent ByteBuffer whose position points to the index. Its limit is the end of this memory.
+     */
+    private ByteBuffer viewFrom(int index)
+    {
+        ByteBuffer view = data.duplicate();
+        ((Buffer) view).position(index);
+        return view;
+    }
+
     private void checkRange(int index, int length)
     {
         if (index < 0 || length < 0 || index > size() - length) {
@@ -261,7 +271,8 @@ public class MessageBuffer
             System.arraycopy(data.array(), data.arrayOffset() + index, dst, dstOffset, length);
         }
         else {
-            view(index, length).get(dst, dstOffset, length);
+            // The bulk get checks the remaining size, so the limit doesn't need to be set
+            viewFrom(index).get(dst, dstOffset, length);
         }
     }
 
@@ -322,7 +333,8 @@ public class MessageBuffer
             System.arraycopy(src, srcOffset, data.array(), data.arrayOffset() + index, length);
         }
         else {
-            view(index, length).put(src, srcOffset, length);
+            // The bulk put checks the remaining size, so the limit doesn't need to be set
+            viewFrom(index).put(src, srcOffset, length);
         }
     }
 
