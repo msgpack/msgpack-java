@@ -1598,7 +1598,7 @@ public class MessageUnpacker
      *
      * <p>
      * This consumes bytes, copies them to the specified buffer
-     * This is usually faster than readPayload(ByteBuffer) by using unsafe.copyMemory
+     * This is usually faster than readPayload(ByteBuffer)
      *
      * @param dst the Message buffer into which the data is read
      * @param off the offset in the Message buffer

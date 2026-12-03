@@ -46,7 +46,6 @@ import org.msgpack.core.MessageUnpackerTest.*
 
 class MessageUnpackerTest extends AirSpec with Benchmark:
 
-  private val universal             = MessageBuffer.allocate(0).isInstanceOf[MessageBufferU]
   private def testData: Array[Byte] =
     val out    = new ByteArrayOutputStream()
     val packer = MessagePack.newDefaultPacker(out)
@@ -198,8 +197,7 @@ class MessageUnpackerTest extends AirSpec with Benchmark:
     val builder = Seq.newBuilder[MessageUnpacker]
     builder += MessagePack.newDefaultUnpacker(data)
     builder += MessagePack.newDefaultUnpacker(bb)
-    if !universal then
-      builder += MessagePack.newDefaultUnpacker(db)
+    builder += MessagePack.newDefaultUnpacker(db)
 
     builder.result()
 
@@ -232,11 +230,10 @@ class MessageUnpackerTest extends AirSpec with Benchmark:
       MessagePack.newDefaultUnpacker(
         new SequenceMessageBufferInput(Collections.enumeration(seqByteBuffers.result().asJava))
       )
-    if !universal then
-      builder +=
-        MessagePack.newDefaultUnpacker(
-          new SequenceMessageBufferInput(Collections.enumeration(seqDirectBuffers.result().asJava))
-        )
+    builder +=
+      MessagePack.newDefaultUnpacker(
+        new SequenceMessageBufferInput(Collections.enumeration(seqDirectBuffers.result().asJava))
+      )
 
     builder.result()
 
@@ -461,18 +458,16 @@ class MessageUnpackerTest extends AirSpec with Benchmark:
               override val unpacker = MessagePack.newDefaultUnpacker(bb)
             .run
           }
-          if !universal then
-            block("v7-direct-buffer") {
-              new Fixture:
-                override val unpacker = MessagePack.newDefaultUnpacker(db)
-              .run
-            }
+          block("v7-direct-buffer") {
+            new Fixture:
+              override val unpacker = MessagePack.newDefaultUnpacker(db)
+            .run
+          }
         }
 
       t("v7-array").averageWithoutMinMax <= t("v6").averageWithoutMinMax shouldBe true
       t("v7-array-buffer").averageWithoutMinMax <= t("v6").averageWithoutMinMax shouldBe true
-      if !universal then
-        t("v7-direct-buffer").averageWithoutMinMax <= t("v6").averageWithoutMinMax shouldBe true
+      t("v7-direct-buffer").averageWithoutMinMax <= t("v6").averageWithoutMinMax shouldBe true
     }
 
     import org.msgpack.`type`.ValueType as ValueTypeV6
@@ -594,12 +589,11 @@ class MessageUnpackerTest extends AirSpec with Benchmark:
             .run
           }
 
-          if !universal then
-            block("v7-direct-buffer") {
-              new Fixture:
-                override val unpacker = MessagePack.newDefaultUnpacker(db)
-              .run
-            }
+          block("v7-direct-buffer") {
+            new Fixture:
+              override val unpacker = MessagePack.newDefaultUnpacker(db)
+            .run
+          }
         }
 
       if t("v7-array").averageWithoutMinMax > t("v6").averageWithoutMinMax then
@@ -612,8 +606,7 @@ class MessageUnpackerTest extends AirSpec with Benchmark:
           s"v7-array-buffer ${t("v7-array-buffer").averageWithoutMinMax} is slower than v6 ${t("v6")
               .averageWithoutMinMax}"
         )
-      if !universal then
-        t("v7-direct-buffer").averageWithoutMinMax <= t("v6").averageWithoutMinMax shouldBe true
+      t("v7-direct-buffer").averageWithoutMinMax <= t("v6").averageWithoutMinMax shouldBe true
     }
 
     test("be faster for reading binary than v6") {
@@ -680,13 +673,12 @@ class MessageUnpackerTest extends AirSpec with Benchmark:
           .run
         }
 
-        if !universal then
-          block("v7-direct-buffer") {
-            new Fixture:
-              override val unpacker = MessagePack.newDefaultUnpacker(db)
-              override val loop     = R
-            .run
-          }
+        block("v7-direct-buffer") {
+          new Fixture:
+            override val unpacker = MessagePack.newDefaultUnpacker(db)
+            override val loop     = R
+          .run
+        }
 
         block("v7-ref-array") {
           new Fixture:
@@ -702,13 +694,12 @@ class MessageUnpackerTest extends AirSpec with Benchmark:
           .runRef
         }
 
-        if !universal then
-          block("v7-ref-direct-buffer") {
-            new Fixture:
-              override val unpacker = MessagePack.newDefaultUnpacker(db)
-              override val loop     = R
-            .runRef
-          }
+        block("v7-ref-direct-buffer") {
+          new Fixture:
+            override val unpacker = MessagePack.newDefaultUnpacker(db)
+            override val loop     = R
+          .runRef
+        }
       }
     }
 

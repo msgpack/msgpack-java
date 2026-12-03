@@ -26,8 +26,6 @@ import scala.util.Random
   */
 class MessageBufferTest extends AirSpec with Benchmark:
 
-  private val universal = MessageBuffer.allocate(0).isInstanceOf[MessageBufferU]
-
   test("check buffer type") {
     val b = MessageBuffer.allocate(0)
     info(s"MessageBuffer type: ${b.getClass.getName}")
@@ -54,11 +52,7 @@ class MessageBufferTest extends AirSpec with Benchmark:
     val M = 64 * 1024 * 1024
 
     val ub = MessageBuffer.allocate(M)
-    val ud =
-      if universal then
-        MessageBuffer.wrap(ByteBuffer.allocate(M))
-      else
-        MessageBuffer.wrap(ByteBuffer.allocateDirect(M))
+    val ud = MessageBuffer.wrap(ByteBuffer.allocateDirect(M))
     val hb = ByteBuffer.allocate(M)
     val db = ByteBuffer.allocateDirect(M)
 
@@ -80,14 +74,14 @@ class MessageBufferTest extends AirSpec with Benchmark:
     val rep = 3
     info(f"Reading buffers (of size:${M}%,d) ${N}%,d x $rep times")
     time("sequential getInt", repeat = rep) {
-      block("unsafe array") {
+      block("message buffer array") {
         var i = 0
         while i < N do
           ub.getInt((i * 4) % M)
           i += 1
       }
 
-      block("unsafe direct") {
+      block("message buffer direct") {
         var i = 0
         while i < N do
           ud.getInt((i * 4) % M)
@@ -110,14 +104,14 @@ class MessageBufferTest extends AirSpec with Benchmark:
     }
 
     time("random getInt", repeat = rep) {
-      block("unsafe array") {
+      block("message buffer array") {
         var i = 0
         while i < N do
           ub.getInt((rs(i) * 4) % M)
           i += 1
       }
 
-      block("unsafe direct") {
+      block("message buffer direct") {
         var i = 0
         while i < N do
           ud.getInt((rs(i) * 4) % M)
@@ -143,8 +137,7 @@ class MessageBufferTest extends AirSpec with Benchmark:
   private val builder = Seq.newBuilder[MessageBuffer]
   builder += MessageBuffer.allocate(10)
   builder += MessageBuffer.wrap(ByteBuffer.allocate(10))
-  if !universal then
-    builder += MessageBuffer.wrap(ByteBuffer.allocateDirect(10))
+  builder += MessageBuffer.wrap(ByteBuffer.allocateDirect(10))
 
   private val buffers = builder.result()
 
@@ -186,12 +179,7 @@ class MessageBufferTest extends AirSpec with Benchmark:
       srcHeap.put(b).flip
       val srcOffHeap = ByteBuffer.allocateDirect(b.length)
       srcOffHeap.put(b).flip
-      val builder = Seq.newBuilder[ByteBuffer]
-      builder ++= Seq(srcArray, srcHeap)
-      if !universal then
-        builder += srcOffHeap
-
-      for src <- builder.result().map(d => MessageBuffer.wrap(d)) do
+      for src <- Seq(srcArray, srcHeap, srcOffHeap).map(d => MessageBuffer.wrap(d)) do
         // Write header bytes
         val header = Array[Byte](0x00, 0x01)
         t.putBytes(0, header, 0, header.length)
@@ -239,11 +227,10 @@ class MessageBufferTest extends AirSpec with Benchmark:
       MessageBuffer.wrap(ByteBuffer.wrap(prepareBytes)),
       MessageBuffer.wrap(ByteBuffer.wrap(prepareBytes))
     )
-    if !universal then
-      checkSliceAndCopyTo(
-        MessageBuffer.wrap(prepareDirectBuffer),
-        MessageBuffer.wrap(prepareDirectBuffer)
-      )
+    checkSliceAndCopyTo(
+      MessageBuffer.wrap(prepareDirectBuffer),
+      MessageBuffer.wrap(prepareDirectBuffer)
+    )
   }
 
 end MessageBufferTest
