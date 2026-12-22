@@ -183,7 +183,9 @@ lazy val msgpackJackson = Project(id = "msgpack-jackson", base = file("msgpack-j
         "com.fasterxml.jackson.core" % "jackson-databind" % "2.22.4",
         junitJupiter,
         junitVintage,
-        "org.apache.commons" % "commons-math3" % "3.6.1" % "test"
+        // sbt finds no JUnit 5 tests without this interface
+        "com.github.sbt.junit" % "jupiter-interface" % JupiterKeys.jupiterVersion.value % "test",
+        "org.apache.commons"   % "commons-math3"     % "3.6.1"                          % "test"
       ),
     testOptions += Tests.Argument(TestFrameworks.JUnit, "-v")
   )
