@@ -518,7 +518,7 @@ public class MessagePack
 
         private int stringSizeLimit = Integer.MAX_VALUE;
 
-        private int maxNestingDepth = 1000;
+        private int maxNestingDepth = 512;
 
         private int bufferSize = 8192;
 
@@ -734,8 +734,9 @@ public class MessagePack
         }
 
         /**
-         * Maximum nesting depth of arrays and maps that {@link MessageUnpacker#unpackValue()} accepts (default: 1000).
+         * Maximum nesting depth of arrays and maps that {@link MessageUnpacker#unpackValue()} accepts (default: 512).
          * Deeper values are rejected with {@link MessageSizeException} to avoid StackOverflowError.
+         * Threads with a small stack (e.g., 512 KB) may need a lower limit.
          */
         public UnpackerConfig withMaxNestingDepth(int depth)
         {

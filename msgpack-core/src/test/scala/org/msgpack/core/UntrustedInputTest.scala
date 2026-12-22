@@ -57,7 +57,7 @@ class UntrustedInputTest extends AirSpec:
   for (name, unpack) <- unpackMethods do
     test(s"${name} doesn't trust the declared container size") {
       // Each level declares 65535 elements
-      val nestedHeaders = Array.fill(999)(bytes(0xdc, 0xff, 0xff)).flatten
+      val nestedHeaders = Array.fill(511)(bytes(0xdc, 0xff, 0xff)).flatten
       for data <- Seq(
           header32(0xdd, 100000000),
           header32(0xdf, 100000000),
@@ -107,8 +107,8 @@ class UntrustedInputTest extends AirSpec:
         Array.fill(depth - 1)(bytes(0x81, 0x01)).flatten :+ 0x80.toByte
 
       for nested <- Seq(nestedArray, nestedMap) do
-        unpack(MessagePack.newDefaultUnpacker(nested(1000)))
-        for depth <- Seq(1001, 100000) do
+        unpack(MessagePack.newDefaultUnpacker(nested(512)))
+        for depth <- Seq(513, 100000) do
           intercept[MessageSizeException] {
             unpack(MessagePack.newDefaultUnpacker(nested(depth)))
           }
@@ -117,6 +117,7 @@ class UntrustedInputTest extends AirSpec:
         intercept[MessageSizeException] {
           unpack(config.newUnpacker(nested(4)))
         }
+        unpack(new UnpackerConfig().withMaxNestingDepth(513).newUnpacker(nested(513)))
     }
 
     test(s"${name} rejects out-of-range timestamps") {
