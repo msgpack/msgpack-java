@@ -53,7 +53,7 @@ public class MessageBufferU
             return this;
         }
         else {
-            checkArgument(offset + length <= size());
+            checkArgument(offset >= 0 && length >= 0 && offset <= size() - length);
             try {
                 wrap.position(offset);
                 wrap.limit(offset + length);
@@ -202,7 +202,7 @@ public class MessageBufferU
     @Override
     public void putByteBuffer(int index, ByteBuffer src, int len)
     {
-        assert (len <= src.remaining());
+        checkRange(0, len, src.remaining());
 
         if (src.hasArray()) {
             putBytes(index, src.array(), src.position() + src.arrayOffset(), len);

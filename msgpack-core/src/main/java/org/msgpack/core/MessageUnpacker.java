@@ -26,14 +26,14 @@ import org.msgpack.value.Variable;
 import java.io.Closeable;
 import java.io.IOException;
 import java.math.BigInteger;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.Arrays;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CoderResult;
 import java.nio.charset.CodingErrorAction;
+import java.time.DateTimeException;
 import java.time.Instant;
 
 import static org.msgpack.core.MessagePack.Code.EXT_TIMESTAMP;
@@ -153,18 +153,30 @@ public class MessageUnpacker
     private static final MessageBuffer EMPTY_BUFFER = MessageBuffer.wrap(new byte[0]);
 
     /**
-     * Threshold for switching from upfront allocation to gradual allocation.
-     * Payloads up to this size use efficient upfront allocation.
-     * Payloads exceeding this size use gradual allocation to detect malicious files
-     * that declare large payload sizes but contain little actual data.
+     * Payloads up to this size are always allocated upfront. Larger payloads are allocated upfront only if the
+     * whole payload is already in the current buffer, and otherwise gradually as data becomes available, because
+     * the declared size can't be trusted.
      */
-    private static final int GRADUAL_ALLOCATION_THRESHOLD = 64 * 1024 * 1024;  // 64 MB
+    private static final int UPFRONT_ALLOCATION_LIMIT = 64 * 1024;  // 64 KB
+
+    /**
+     * When the input ends in the middle of a payload, payloads declaring more than this size are reported with
+     * MessageSizeException, and the others with MessageInsufficientBufferException.
+     */
+    private static final int LARGE_PAYLOAD_THRESHOLD = 64 * 1024 * 1024;  // 64 MB
+
+    /**
+     * Maximum initial capacity of the array for reading elements of an array or a map. This needs to be small because
+     * nested containers allocate it at every nesting level.
+     */
+    private static final int INITIAL_CONTAINER_CAPACITY = 16;
 
     private final boolean allowReadingStringAsBinary;
     private final boolean allowReadingBinaryAsString;
     private final CodingErrorAction actionOnMalformedString;
     private final CodingErrorAction actionOnUnmappableString;
     private final int stringSizeLimit;
+    private final int maxNestingDepth;
     private final int stringDecoderBufferSize;
 
     private MessageBufferInput in;
@@ -196,6 +208,11 @@ public class MessageUnpacker
     private int nextReadPosition;
 
     /**
+     * The number of arrays and maps that unpackValue is currently reading
+     */
+    private int nestingDepth;
+
+    /**
      * For decoding String in unpackString.
      */
     private StringBuilder decodeStringBuffer;
@@ -224,6 +241,7 @@ public class MessageUnpacker
         this.actionOnMalformedString = config.getActionOnMalformedString();
         this.actionOnUnmappableString = config.getActionOnUnmappableString();
         this.stringSizeLimit = config.getStringSizeLimit();
+        this.maxNestingDepth = config.getMaxNestingDepth();
         this.stringDecoderBufferSize = config.getStringDecoderBufferSize();
     }
 
@@ -344,11 +362,6 @@ public class MessageUnpacker
             nextReadPosition = 0;
             return numberBuffer;
         }
-    }
-
-    private static int utf8MultibyteCharacterSize(byte firstByte)
-    {
-        return Integer.numberOfLeadingZeros(~(firstByte & 0xff) << 24);
     }
 
     /**
@@ -485,7 +498,9 @@ public class MessageUnpacker
     public void skipValue(int count)
             throws IOException
     {
-        while (count > 0) {
+        // Use long because the number of values in nested arrays and maps can exceed the range of int
+        long remaining = count;
+        while (remaining > 0) {
             byte b = readByte();
             MessageFormat f = MessageFormat.valueOf(b);
             switch (f) {
@@ -496,12 +511,12 @@ public class MessageUnpacker
                     break;
                 case FIXMAP: {
                     int mapLen = b & 0x0f;
-                    count += mapLen * 2;
+                    remaining += mapLen * 2;
                     break;
                 }
                 case FIXARRAY: {
                     int arrayLen = b & 0x0f;
-                    count += arrayLen;
+                    remaining += arrayLen;
                     break;
                 }
                 case FIXSTR: {
@@ -567,22 +582,22 @@ public class MessageUnpacker
                     skipPayload(extLen);
                     break;
                 case ARRAY16:
-                    count += readNextLength16();
+                    remaining += readNextLength16();
                     break;
                 case ARRAY32:
-                    count += readNextLength32();
+                    remaining += readNextLength32();
                     break;
                 case MAP16:
-                    count += readNextLength16() * 2;
+                    remaining += readNextLength16() * 2;
                     break;
                 case MAP32:
-                    count += readNextLength32() * 2; // TODO check int overflow
+                    remaining += readNextLength32() * 2L;
                     break;
                 case NEVER_USED:
                     throw new MessageNeverUsedFormatException("Encountered 0xC1 \"NEVER_USED\" byte");
             }
 
-            count--;
+            remaining--;
         }
     }
 
@@ -613,6 +628,48 @@ public class MessageUnpacker
                     expected, expectedType, actualType));
     }
 
+    private Value[] unpackKeyValues(int mapSize)
+            throws IOException
+    {
+        if (mapSize > Integer.MAX_VALUE / 2) {
+            throw new MessageSizeException(String.format("cannot unpack a Map of size larger than %,d: %,d", Integer.MAX_VALUE / 2, mapSize), mapSize);
+        }
+        return unpackElements(mapSize * 2);
+    }
+
+    /**
+     * Reads values in an array or a map. The declared count can't be trusted, so this grows the result array only as
+     * values are actually read.
+     */
+    private Value[] unpackElements(int count)
+            throws IOException
+    {
+        if (nestingDepth >= maxNestingDepth) {
+            throw new MessageSizeException(String.format("cannot unpack arrays and maps nested deeper than %,d", maxNestingDepth), nestingDepth + 1L);
+        }
+        nestingDepth++;
+        try {
+            Value[] values = new Value[Math.min(count, INITIAL_CONTAINER_CAPACITY)];
+            for (int i = 0; i < count; i++) {
+                if (i == values.length) {
+                    values = Arrays.copyOf(values, (int) Math.min(count, values.length * 2L));
+                }
+                values[i] = unpackValue();
+            }
+            return values;
+        }
+        finally {
+            nestingDepth--;
+        }
+    }
+
+    /**
+     * Reads a value of any type.
+     *
+     * @return the read value
+     * @throws MessageSizeException when arrays and maps are nested deeper than {@link MessagePack.UnpackerConfig#getMaxNestingDepth()}
+     * @throws IOException when underlying input throws IOException
+     */
     public ImmutableValue unpackValue()
             throws IOException
     {
@@ -645,22 +702,11 @@ public class MessageUnpacker
             }
             case ARRAY: {
                 int size = unpackArrayHeader();
-                Value[] array = new Value[size];
-                for (int i = 0; i < size; i++) {
-                    array[i] = unpackValue();
-                }
-                return ValueFactory.newArray(array, true);
+                return ValueFactory.newArray(unpackElements(size), true);
             }
             case MAP: {
                 int size = unpackMapHeader();
-                Value[] kvs = new Value[size * 2];
-                for (int i = 0; i < size * 2; ) {
-                    kvs[i] = unpackValue();
-                    i++;
-                    kvs[i] = unpackValue();
-                    i++;
-                }
-                return ValueFactory.newMap(kvs, true);
+                return ValueFactory.newMap(unpackKeyValues(size), true);
             }
             case EXTENSION: {
                 ExtensionTypeHeader extHeader = unpackExtensionTypeHeader();
@@ -715,23 +761,12 @@ public class MessageUnpacker
             }
             case ARRAY: {
                 int size = unpackArrayHeader();
-                Value[] kvs = new Value[size];
-                for (int i = 0; i < size; i++) {
-                    kvs[i] = unpackValue();
-                }
-                var.setArrayValue(kvs);
+                var.setArrayValue(unpackElements(size));
                 return var;
             }
             case MAP: {
                 int size = unpackMapHeader();
-                Value[] kvs = new Value[size * 2];
-                for (int i = 0; i < size * 2; ) {
-                    kvs[i] = unpackValue();
-                    i++;
-                    kvs[i] = unpackValue();
-                    i++;
-                }
-                var.setMapValue(kvs);
+                var.setMapValue(unpackKeyValues(size));
                 return var;
             }
             case EXTENSION: {
@@ -1212,44 +1247,8 @@ public class MessageUnpacker
                         handleCoderError(cr);
                     }
                     if (cr.isUnderflow() && readLen < bufferRemaining) {
-                        // handle incomplete multibyte character
-                        int incompleteMultiBytes = utf8MultibyteCharacterSize(buffer.getByte(position));
-                        ByteBuffer multiByteBuffer = ByteBuffer.allocate(incompleteMultiBytes);
-                        buffer.getBytes(position, buffer.size() - position, multiByteBuffer);
-
-                        // read until multiByteBuffer is filled
-                        while (true) {
-                            nextBuffer();
-
-                            int more = multiByteBuffer.remaining();
-                            if (buffer.size() >= more) {
-                                buffer.getBytes(0, more, multiByteBuffer);
-                                position = more;
-                                break;
-                            }
-                            else {
-                                buffer.getBytes(0, buffer.size(), multiByteBuffer);
-                                position = buffer.size();
-                            }
-                        }
-                        multiByteBuffer.position(0);
-                        decodeBuffer.clear();
-                        cr = decoder.decode(multiByteBuffer, decodeBuffer, false);
-                        if (cr.isError()) {
-                            handleCoderError(cr);
-                        }
-                        if (cr.isOverflow() || (cr.isUnderflow() && multiByteBuffer.position() < multiByteBuffer.limit())) {
-                            // isOverflow or isOverflow must not happen. if happened, throw exception
-                            try {
-                                cr.throwException();
-                                throw new MessageFormatException("Unexpected UTF-8 multibyte sequence");
-                            }
-                            catch (Exception ex) {
-                                throw new MessageFormatException("Unexpected UTF-8 multibyte sequence", ex);
-                            }
-                        }
-                        rawRemaining -= multiByteBuffer.limit();
-                        decodeStringBuffer.append(decodeBuffer.flip());
+                        // The buffer ends in the middle of a multibyte character
+                        rawRemaining = decodeSplitCharacter(rawRemaining);
                     }
                 }
             }
@@ -1258,6 +1257,42 @@ public class MessageUnpacker
         catch (CharacterCodingException e) {
             throw new MessageStringCodingException(e);
         }
+    }
+
+    /**
+     * Decodes a multibyte character split across input buffers. This never reads beyond the declared length of the
+     * string: if the string ends in the middle of the character, it is handled as a malformed input.
+     *
+     * @param rawRemaining the number of remaining bytes of the string, including the incomplete bytes in the current buffer
+     * @return the number of remaining bytes of the string after decoding the character
+     */
+    private int decodeSplitCharacter(int rawRemaining)
+            throws IOException
+    {
+        // A UTF-8 character has at most 4 bytes, and an incomplete one has at most 3 bytes
+        ByteBuffer bytes = ByteBuffer.allocate(4);
+        CharBuffer chars = CharBuffer.allocate(4);
+
+        int incompleteBytes = buffer.size() - position;
+        buffer.getBytes(position, incompleteBytes, bytes);
+        position += incompleteBytes;
+        rawRemaining -= incompleteBytes;
+
+        // Add bytes one by one until all of them are decoded
+        while (bytes.position() > 0) {
+            bytes.put(readByte());
+            rawRemaining--;
+            bytes.flip();
+            CoderResult cr = decoder.decode(bytes, chars, rawRemaining == 0);
+            if (cr.isError()) {
+                handleCoderError(cr);
+            }
+            bytes.compact();
+            chars.flip();
+            decodeStringBuffer.append(chars);
+            chars.clear();
+        }
+        return rawRemaining;
     }
 
     private void handleCoderError(CoderResult cr)
@@ -1323,7 +1358,12 @@ public class MessageUnpacker
                 // Need to convert Java's int (int32) to uint32
                 long nsecU32 = readInt() & 0xffffffffL;
                 long sec = readLong();
-                return Instant.ofEpochSecond(sec, nsecU32);
+                try {
+                    return Instant.ofEpochSecond(sec, nsecU32);
+                }
+                catch (DateTimeException | ArithmeticException e) {
+                    throw new MessageFormatException(String.format("Timestamp is out of the supported range: %d seconds, %d nanoseconds", sec, nsecU32), e);
+                }
             }
             default:
                 throw new MessageFormatException(String.format("Timestamp extension type (%d) expects 4, 8, or 12 bytes of payload but got %d bytes",
@@ -1647,83 +1687,55 @@ public class MessageUnpacker
      * This method allocates a new byte array and consumes specified amount of bytes into the byte array.
      *
      * <p>
-     * For sizes up to {@link #GRADUAL_ALLOCATION_THRESHOLD}, this method uses efficient upfront allocation.
-     * For larger sizes, it uses gradual allocation to protect against malicious files that declare
-     * large payload sizes but contain little actual data.
+     * If the payload is large and not yet available in the internal buffer, this method allocates memory gradually to
+     * protect against malicious files that declare large payload sizes but contain little actual data.
      *
      * @param length number of bytes to be read
      * @return the new byte array
      * @throws IOException when underlying input throws IOException
-     * @throws MessageSizeException when the input ends before the declared size is reached (for large payloads)
+     * @throws MessageInsufficientBufferException when the input ends before the declared size is reached
+     * @throws MessageSizeException when the input ends before the declared size is reached (for payloads larger than 64MB)
      */
     public byte[] readPayload(int length)
             throws IOException
     {
-        if (length <= GRADUAL_ALLOCATION_THRESHOLD) {
-            // Small/moderate size: use efficient upfront allocation
+        if (length <= UPFRONT_ALLOCATION_LIMIT || length <= buffer.size() - position) {
             byte[] newArray = new byte[length];
             readPayload(newArray);
             return newArray;
         }
 
-        // Large declared size: use gradual allocation to protect against malicious files
         return readPayloadGradually(length);
     }
 
     /**
-     * Read payload gradually, allocating memory only as data becomes available.
-     * This method protects against malicious files that declare large payload sizes
-     * but contain little actual data.
+     * Read payload gradually, growing the result array only as data becomes available, so that the allocated
+     * memory is proportional to the actual input size rather than to the declared length.
      *
      * @param declaredLength the declared payload length
      * @return the payload bytes
      * @throws IOException when underlying input throws IOException
-     * @throws MessageSizeException when the input ends before the declared size is reached
      */
     private byte[] readPayloadGradually(int declaredLength)
             throws IOException
     {
-        List<byte[]> chunks = new ArrayList<>();
+        byte[] result = new byte[Math.min(declaredLength, UPFRONT_ALLOCATION_LIMIT)];
         int totalRead = 0;
-        int remaining = declaredLength;
-
-        while (remaining > 0) {
-            int bufferRemaining = buffer.size() - position;
-            if (bufferRemaining == 0) {
-                // Need more data from input
-                MessageBuffer next = in.next();
-                if (next == null) {
-                    // Input ended before we read the declared size
-                    throw new MessageSizeException(
-                            String.format("Payload declared %,d bytes but input ended after %,d bytes",
-                                    declaredLength, totalRead),
-                            declaredLength);
+        while (totalRead < declaredLength) {
+            if (!ensureBuffer()) {
+                String message = String.format("Payload declared %,d bytes but input ended after %,d bytes", declaredLength, totalRead);
+                if (declaredLength > LARGE_PAYLOAD_THRESHOLD) {
+                    throw new MessageSizeException(message, declaredLength);
                 }
-                totalReadBytes += buffer.size();
-                buffer = next;
-                position = 0;
-                bufferRemaining = buffer.size();
+                throw new MessageInsufficientBufferException(message);
             }
-
-            int toRead = Math.min(remaining, bufferRemaining);
-            byte[] chunk = new byte[toRead];
-            buffer.getBytes(position, chunk, 0, toRead);
-            chunks.add(chunk);
-            totalRead += toRead;
+            if (totalRead == result.length) {
+                result = Arrays.copyOf(result, (int) Math.min(declaredLength, result.length * 2L));
+            }
+            int toRead = Math.min(result.length - totalRead, buffer.size() - position);
+            buffer.getBytes(position, result, totalRead, toRead);
             position += toRead;
-            remaining -= toRead;
-        }
-
-        // All data verified to exist - combine chunks into result
-        if (chunks.size() == 1) {
-            return chunks.get(0);  // Common case: single chunk, no copy needed
-        }
-
-        byte[] result = new byte[declaredLength];
-        int offset = 0;
-        for (byte[] chunk : chunks) {
-            System.arraycopy(chunk, 0, result, offset, chunk.length);
-            offset += chunk.length;
+            totalRead += toRead;
         }
         return result;
     }
@@ -1780,9 +1792,7 @@ public class MessageUnpacker
             position += length;
             return slice;
         }
-        MessageBuffer dst = MessageBuffer.allocate(length);
-        readPayload(dst, 0, length);
-        return dst;
+        return MessageBuffer.wrap(readPayload(length));
     }
 
     private int readNextLength8()
