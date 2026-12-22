@@ -908,9 +908,13 @@ public class MessagePackGeneratorTest
     @Test
     public void testNestedSerialization() throws Exception
     {
-        // The purpose of this test is to confirm if MessagePackFactory.setReuseResourceInGenerator(false)
-        // works as a workaround for https://github.com/msgpack/msgpack-java/issues/508
-        ObjectMapper objectMapper = new ObjectMapper(new MessagePackFactory().setReuseResourceInGenerator(false));
+        // https://github.com/msgpack/msgpack-java/issues/508
+        verifyNestedSerialization(new ObjectMapper(new MessagePackFactory()));
+        verifyNestedSerialization(new ObjectMapper(new MessagePackFactory().setReuseResourceInGenerator(false)));
+    }
+
+    private void verifyNestedSerialization(ObjectMapper objectMapper) throws IOException
+    {
         OuterClass outerClass = objectMapper.readValue(
                 objectMapper.writeValueAsBytes(new OuterClass("Foo")),
                 OuterClass.class);

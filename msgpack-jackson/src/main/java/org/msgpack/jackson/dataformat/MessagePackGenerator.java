@@ -27,7 +27,6 @@ import com.fasterxml.jackson.core.util.BufferRecycler;
 import org.msgpack.core.MessagePack;
 import org.msgpack.core.MessagePacker;
 import org.msgpack.core.annotations.Nullable;
-import org.msgpack.core.buffer.MessageBufferOutput;
 import org.msgpack.core.buffer.OutputStreamBufferOutput;
 
 import java.io.ByteArrayOutputStream;
@@ -50,8 +49,9 @@ public class MessagePackGenerator
     private static final int IN_ROOT = 0;
     private static final int IN_OBJECT = 1;
     private static final int IN_ARRAY = 2;
+    // 2^64 - 1 has 20 digits
+    private static final int MAX_DIGITS_OF_INTEGER = 20;
     private final MessagePacker messagePacker;
-    private static final ThreadLocal<OutputStreamBufferOutput> messageBufferOutputHolder = new ThreadLocal<>();
     private final OutputStream output;
     private final MessagePack.PackerConfig packerConfig;
     private final boolean supportIntegerKeys;
@@ -217,32 +217,11 @@ public class MessagePackGenerator
     {
         super(features, codec, new IOContext(new BufferRecycler(), ContentReference.rawReference(out), false), JsonWriteContext.createRootContext(null));
         this.output = out;
-        this.messagePacker = packerConfig.newPacker(getMessageBufferOutputForOutputStream(out, reuseResourceInGenerator));
+        this.messagePacker = packerConfig.newPacker(
+                reuseResourceInGenerator ? new ThreadLocalBufferOutput(out) : new OutputStreamBufferOutput(out));
         this.packerConfig = packerConfig;
         this.nodes = new ArrayList<>();
         this.supportIntegerKeys = supportIntegerKeys;
-    }
-
-    private MessageBufferOutput getMessageBufferOutputForOutputStream(
-            OutputStream out,
-            boolean reuseResourceInGenerator)
-            throws IOException
-    {
-        OutputStreamBufferOutput messageBufferOutput;
-        if (reuseResourceInGenerator) {
-            messageBufferOutput = messageBufferOutputHolder.get();
-            if (messageBufferOutput == null) {
-                messageBufferOutput = new OutputStreamBufferOutput(out);
-                messageBufferOutputHolder.set(messageBufferOutput);
-            }
-            else {
-                messageBufferOutput.reset(out);
-            }
-        }
-        else {
-            messageBufferOutput = new OutputStreamBufferOutput(out);
-        }
-        return messageBufferOutput;
     }
 
     private String currentStateStr()
@@ -394,25 +373,26 @@ public class MessagePackGenerator
             throws IOException
     {
         MessagePacker messagePacker = getMessagePacker();
-        boolean failedToPackAsBI = false;
-        try {
-            //Check to see if this BigDecimal can be converted to BigInteger
-            BigInteger integer = decimal.toBigIntegerExact();
-            messagePacker.packBigInteger(integer);
-        }
-        catch (ArithmeticException | IllegalArgumentException e) {
-            failedToPackAsBI = true;
+        BigDecimal stripped = decimal.stripTrailingZeros();
+        // Check the number of digits first, since expanding a value like 1E+1000000000 to BigInteger is too expensive
+        boolean isInteger = stripped.scale() <= 0;
+        if (isInteger && (long) stripped.precision() - stripped.scale() <= MAX_DIGITS_OF_INTEGER) {
+            try {
+                messagePacker.packBigInteger(stripped.toBigIntegerExact());
+                return;
+            }
+            catch (IllegalArgumentException ignored) {
+                // Out of the range of int64 and uint64
+            }
         }
 
-        if (failedToPackAsBI) {
-            double doubleValue = decimal.doubleValue();
-            //Check to make sure this BigDecimal can be represented as a double
-            if (!decimal.stripTrailingZeros().toEngineeringString().equals(
-                    BigDecimal.valueOf(doubleValue).stripTrailingZeros().toEngineeringString())) {
-                throw new IllegalArgumentException("MessagePack cannot serialize a BigDecimal that can't be represented as double. " + decimal);
-            }
-            messagePacker.packDouble(doubleValue);
+        double doubleValue = decimal.doubleValue();
+        //Check to make sure this BigDecimal can be represented as a double
+        if (Double.isInfinite(doubleValue) || !stripped.toEngineeringString().equals(
+                BigDecimal.valueOf(doubleValue).stripTrailingZeros().toEngineeringString())) {
+            throw new IllegalArgumentException("MessagePack cannot serialize a BigDecimal that can't be represented as double. " + decimal);
         }
+        messagePacker.packDouble(doubleValue);
     }
 
     private void packObject(NodeObject container)

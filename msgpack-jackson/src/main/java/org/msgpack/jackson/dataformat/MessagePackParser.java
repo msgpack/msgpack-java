@@ -17,6 +17,7 @@ package org.msgpack.jackson.dataformat;
 
 import com.fasterxml.jackson.core.Base64Variant;
 import com.fasterxml.jackson.core.JsonLocation;
+import com.fasterxml.jackson.core.JsonParseException;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonStreamContext;
 import com.fasterxml.jackson.core.JsonToken;
@@ -65,9 +66,10 @@ public class MessagePackParser
 
     private enum Type
     {
-        INT, LONG, DOUBLE, STRING, BYTES, BIG_INT, EXT
+        // NONE is for tokens without a decoded value: containers, booleans and nil
+        NONE, INT, LONG, DOUBLE, STRING, BYTES, BIG_INT, EXT
     }
-    private Type type;
+    private Type type = Type.NONE;
     private int intValue;
     private long longValue;
     private double doubleValue;
@@ -158,9 +160,10 @@ public class MessagePackParser
         return null;
     }
 
-    private String unpackString(MessageUnpacker messageUnpacker) throws IOException
+    private String unpackString(MessageUnpacker messageUnpacker, boolean isFieldName) throws IOException
     {
         int strLen = messageUnpacker.unpackRawStringHeader();
+        validateTextLength(minCharLength(strLen), isFieldName);
         if (strLen <= tempBytes.length) {
             messageUnpacker.readPayload(tempBytes, 0, strLen);
             if (STRING_VALUE_FIELD_IS_CHARS.get()) {
@@ -183,10 +186,37 @@ public class MessagePackParser
         }
     }
 
+    /**
+     * Returns the smallest number of chars that the given number of UTF-8 bytes can be decoded to. This allows for
+     * rejecting too long text before reading it, without rejecting multibyte text within the limit.
+     */
+    private static int minCharLength(int utf8Length)
+    {
+        return utf8Length / 3 + (utf8Length % 3 == 0 ? 0 : 1);
+    }
+
+    private void validateTextLength(int length, boolean isFieldName) throws IOException
+    {
+        if (isFieldName) {
+            _streamReadConstraints.validateNameLength(length);
+        }
+        else {
+            _streamReadConstraints.validateStringLength(length);
+        }
+    }
+
+    private JsonToken fieldName(String name) throws IOException
+    {
+        _streamReadConstraints.validateNameLength(name.length());
+        streamReadContext.setCurrentName(name);
+        return JsonToken.FIELD_NAME;
+    }
+
     @Override
     public JsonToken nextToken() throws IOException
     {
         tokenPosition = messageUnpacker.getTotalReadBytes();
+        type = Type.NONE;
 
         boolean isObjectValueSet = streamReadContext.inObject() && _currToken != JsonToken.FIELD_NAME;
         if (isObjectValueSet) {
@@ -213,12 +243,12 @@ public class MessagePackParser
         switch (valueType) {
             case STRING:
                 type = Type.STRING;
-                stringValue = unpackString(messageUnpacker);
+                stringValue = unpackString(messageUnpacker, isObjectValueSet);
                 if (isObjectValueSet) {
-                    streamReadContext.setCurrentName(stringValue);
-                    nextToken = JsonToken.FIELD_NAME;
+                    nextToken = fieldName(stringValue);
                 }
                 else {
+                    _streamReadConstraints.validateStringLength(stringValue.length());
                     nextToken = JsonToken.VALUE_STRING;
                 }
                 break;
@@ -254,8 +284,7 @@ public class MessagePackParser
                 }
 
                 if (isObjectValueSet) {
-                    streamReadContext.setCurrentName(String.valueOf(v));
-                    nextToken = JsonToken.FIELD_NAME;
+                    nextToken = fieldName(String.valueOf(v));
                 }
                 else {
                     nextToken = JsonToken.VALUE_NUMBER_INT;
@@ -263,13 +292,12 @@ public class MessagePackParser
                 break;
             case NIL:
                 messageUnpacker.unpackNil();
-                nextToken = JsonToken.VALUE_NULL;
+                nextToken = isObjectValueSet ? fieldName("null") : JsonToken.VALUE_NULL;
                 break;
             case BOOLEAN:
                 boolean b = messageUnpacker.unpackBoolean();
                 if (isObjectValueSet) {
-                    streamReadContext.setCurrentName(Boolean.toString(b));
-                    nextToken = JsonToken.FIELD_NAME;
+                    nextToken = fieldName(Boolean.toString(b));
                 }
                 else {
                     nextToken = b ? JsonToken.VALUE_TRUE : JsonToken.VALUE_FALSE;
@@ -279,8 +307,7 @@ public class MessagePackParser
                 type = Type.DOUBLE;
                 doubleValue = messageUnpacker.unpackDouble();
                 if (isObjectValueSet) {
-                    streamReadContext.setCurrentName(String.valueOf(doubleValue));
-                    nextToken = JsonToken.FIELD_NAME;
+                    nextToken = fieldName(String.valueOf(doubleValue));
                 }
                 else {
                     nextToken = JsonToken.VALUE_NUMBER_FLOAT;
@@ -289,30 +316,39 @@ public class MessagePackParser
             case BINARY:
                 type = Type.BYTES;
                 int len = messageUnpacker.unpackBinaryHeader();
+                if (isObjectValueSet) {
+                    validateTextLength(minCharLength(len), true);
+                }
                 bytesValue = messageUnpacker.readPayload(len);
                 if (isObjectValueSet) {
-                    streamReadContext.setCurrentName(new String(bytesValue, MessagePack.UTF8));
-                    nextToken = JsonToken.FIELD_NAME;
+                    nextToken = fieldName(new String(bytesValue, MessagePack.UTF8));
                 }
                 else {
                     nextToken = JsonToken.VALUE_EMBEDDED_OBJECT;
                 }
                 break;
             case ARRAY:
+                if (isObjectValueSet) {
+                    throw unsupportedMapKey(valueType);
+                }
                 nextToken = JsonToken.START_ARRAY;
                 streamReadContext = streamReadContext.createChildArrayContext(messageUnpacker.unpackArrayHeader());
+                _streamReadConstraints.validateNestingDepth(streamReadContext.getNestingDepth());
                 break;
             case MAP:
+                if (isObjectValueSet) {
+                    throw unsupportedMapKey(valueType);
+                }
                 nextToken = JsonToken.START_OBJECT;
                 streamReadContext = streamReadContext.createChildObjectContext(messageUnpacker.unpackMapHeader());
+                _streamReadConstraints.validateNestingDepth(streamReadContext.getNestingDepth());
                 break;
             case EXTENSION:
                 type = Type.EXT;
                 ExtensionTypeHeader header = messageUnpacker.unpackExtensionTypeHeader();
                 extensionTypeValue = new MessagePackExtensionType(header.getType(), messageUnpacker.readPayload(header.getLength()));
                 if (isObjectValueSet) {
-                    streamReadContext.setCurrentName(deserializedExtensionTypeValue().toString());
-                    nextToken = JsonToken.FIELD_NAME;
+                    nextToken = fieldName(String.valueOf(deserializedExtensionTypeValue()));
                 }
                 else {
                     nextToken = JsonToken.VALUE_EMBEDDED_OBJECT;
@@ -333,33 +369,40 @@ public class MessagePackParser
     {
     }
 
+    private JsonParseException unsupportedMapKey(ValueType valueType)
+    {
+        return _constructReadException("%s is not supported as a map key, since it can't be represented as a field name", valueType);
+    }
+
     @Override
     public String getText() throws IOException
     {
-        switch (type) {
-            case STRING:
+        if (_currToken == null) {
+            return null;
+        }
+        switch (_currToken) {
+            case FIELD_NAME:
+                return currentName();
+            case VALUE_STRING:
                 return stringValue;
-            case BYTES:
-                return new String(bytesValue, MessagePack.UTF8);
-            case INT:
-                return String.valueOf(intValue);
-            case LONG:
-                return String.valueOf(longValue);
-            case DOUBLE:
-                return String.valueOf(doubleValue);
-            case BIG_INT:
-                return String.valueOf(biValue);
-            case EXT:
-                return deserializedExtensionTypeValue().toString();
+            case VALUE_NUMBER_INT:
+            case VALUE_NUMBER_FLOAT:
+                return String.valueOf(getNumberValue());
+            case VALUE_EMBEDDED_OBJECT:
+                if (type == Type.BYTES) {
+                    return new String(bytesValue, MessagePack.UTF8);
+                }
+                return type == Type.EXT ? String.valueOf(deserializedExtensionTypeValue()) : null;
             default:
-                throw new IllegalStateException("Invalid type=" + type);
+                return _currToken.asString();
         }
     }
 
     @Override
     public char[] getTextCharacters() throws IOException
     {
-        return getText().toCharArray();
+        String text = getText();
+        return text == null ? null : text.toCharArray();
     }
 
     @Override
@@ -371,7 +414,8 @@ public class MessagePackParser
     @Override
     public int getTextLength() throws IOException
     {
-        return getText().length();
+        String text = getText();
+        return text == null ? 0 : text.length();
     }
 
     @Override
@@ -381,7 +425,7 @@ public class MessagePackParser
     }
 
     @Override
-    public byte[] getBinaryValue(Base64Variant b64variant)
+    public byte[] getBinaryValue(Base64Variant b64variant) throws IOException
     {
         switch (type) {
             case BYTES:
@@ -391,12 +435,12 @@ public class MessagePackParser
             case EXT:
                 return extensionTypeValue.getData();
             default:
-                throw new IllegalStateException("Invalid type=" + type);
+                throw _constructReadException("Current token (%s) can't be accessed as binary", _currToken);
         }
     }
 
     @Override
-    public Number getNumberValue()
+    public Number getNumberValue() throws IOException
     {
         switch (type) {
             case INT:
@@ -408,29 +452,37 @@ public class MessagePackParser
             case BIG_INT:
                 return biValue;
             default:
-                throw new IllegalStateException("Invalid type=" + type);
+                throw notNumeric();
         }
     }
 
     @Override
-    public int getIntValue()
+    public int getIntValue() throws IOException
     {
         switch (type) {
             case INT:
                 return intValue;
             case LONG:
+                if (longValue < Integer.MIN_VALUE || longValue > Integer.MAX_VALUE) {
+                    reportOverflowInt();
+                }
                 return (int) longValue;
             case DOUBLE:
+                validateFinite(Integer.TYPE);
+                if (doubleValue < Integer.MIN_VALUE || doubleValue > Integer.MAX_VALUE) {
+                    reportOverflowInt();
+                }
                 return (int) doubleValue;
             case BIG_INT:
-                return biValue.intValue();
+                // Always larger than Long.MAX_VALUE, so this always throws an exception
+                reportOverflowInt();
             default:
-                throw new IllegalStateException("Invalid type=" + type);
+                throw notNumeric();
         }
     }
 
     @Override
-    public long getLongValue()
+    public long getLongValue() throws IOException
     {
         switch (type) {
             case INT:
@@ -438,16 +490,22 @@ public class MessagePackParser
             case LONG:
                 return longValue;
             case DOUBLE:
+                validateFinite(Long.TYPE);
+                // (double) Long.MAX_VALUE is rounded up to 2^63, which is out of range
+                if (doubleValue < Long.MIN_VALUE || doubleValue >= (double) Long.MAX_VALUE) {
+                    reportOverflowLong();
+                }
                 return (long) doubleValue;
             case BIG_INT:
-                return biValue.longValue();
+                // Always larger than Long.MAX_VALUE, so this always throws an exception
+                reportOverflowLong();
             default:
-                throw new IllegalStateException("Invalid type=" + type);
+                throw notNumeric();
         }
     }
 
     @Override
-    public BigInteger getBigIntegerValue()
+    public BigInteger getBigIntegerValue() throws IOException
     {
         switch (type) {
             case INT:
@@ -455,16 +513,17 @@ public class MessagePackParser
             case LONG:
                 return BigInteger.valueOf(longValue);
             case DOUBLE:
-                return BigInteger.valueOf((long) doubleValue);
+                validateFinite(BigInteger.class);
+                return new BigDecimal(doubleValue).toBigInteger();
             case BIG_INT:
                 return biValue;
             default:
-                throw new IllegalStateException("Invalid type=" + type);
+                throw notNumeric();
         }
     }
 
     @Override
-    public float getFloatValue()
+    public float getFloatValue() throws IOException
     {
         switch (type) {
             case INT:
@@ -476,12 +535,12 @@ public class MessagePackParser
             case BIG_INT:
                 return biValue.floatValue();
             default:
-                throw new IllegalStateException("Invalid type=" + type);
+                throw notNumeric();
         }
     }
 
     @Override
-    public double getDoubleValue()
+    public double getDoubleValue() throws IOException
     {
          switch (type) {
              case INT:
@@ -493,12 +552,12 @@ public class MessagePackParser
             case BIG_INT:
                 return biValue.doubleValue();
             default:
-                throw new IllegalStateException("Invalid type=" + type);
+                throw notNumeric();
         }
     }
 
     @Override
-    public BigDecimal getDecimalValue()
+    public BigDecimal getDecimalValue() throws IOException
     {
          switch (type) {
              case INT:
@@ -506,12 +565,27 @@ public class MessagePackParser
             case LONG:
                 return BigDecimal.valueOf(longValue);
             case DOUBLE:
-                 return BigDecimal.valueOf(doubleValue);
+                validateFinite(BigDecimal.class);
+                return BigDecimal.valueOf(doubleValue);
             case BIG_INT:
                 return new BigDecimal(biValue);
             default:
-                throw new IllegalStateException("Invalid type=" + type);
+                throw notNumeric();
         }
+    }
+
+    private void validateFinite(Class<?> targetType) throws IOException
+    {
+        if (Double.isNaN(doubleValue) || Double.isInfinite(doubleValue)) {
+            _reportInputCoercion(
+                    String.format("Numeric value (%s) can't be converted to %s", doubleValue, targetType.getSimpleName()),
+                    _currToken, targetType);
+        }
+    }
+
+    private JsonParseException notNumeric()
+    {
+        return _constructReadException("Current token (%s) is not numeric", _currToken);
     }
 
     private Object deserializedExtensionTypeValue()
@@ -535,12 +609,12 @@ public class MessagePackParser
             case EXT:
                 return deserializedExtensionTypeValue();
             default:
-                throw new IllegalStateException("Invalid type=" + type);
+                return null;
         }
     }
 
     @Override
-    public NumberType getNumberType()
+    public NumberType getNumberType() throws IOException
     {
         switch (type) {
             case INT:
@@ -552,7 +626,7 @@ public class MessagePackParser
             case BIG_INT:
                 return NumberType.BIG_INTEGER;
             default:
-                throw new IllegalStateException("Invalid type=" + type);
+                throw notNumeric();
         }
     }
 
