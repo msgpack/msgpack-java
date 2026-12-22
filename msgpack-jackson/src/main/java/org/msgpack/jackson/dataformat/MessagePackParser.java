@@ -585,13 +585,13 @@ public class MessagePackParser
     @Override
     public JsonLocation currentTokenLocation()
     {
-        return new JsonLocation(ioContext.contentReference(), tokenPosition, -1, -1);
+        return new JsonLocation(ioContext.contentReference(), tokenPosition, -1, -1, (int) tokenPosition);
     }
 
     @Override
     public JsonLocation currentLocation()
     {
-        return new JsonLocation(ioContext.contentReference(), currentPosition, -1, -1);
+        return new JsonLocation(ioContext.contentReference(), currentPosition, -1, -1, (int) currentPosition);
     }
 
     @Override
