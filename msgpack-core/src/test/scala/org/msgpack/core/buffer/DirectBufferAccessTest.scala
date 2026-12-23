@@ -22,6 +22,8 @@ import java.nio.ByteBuffer
 class DirectBufferAccessTest extends AirSpec:
 
   test("instantiate DirectBufferAccess") {
+    if MessageBuffer.isUniversalBuffer then
+      skip("DirectBufferAccess needs Unsafe, which the universal buffer does not use")
     val bb   = ByteBuffer.allocateDirect(1)
     val addr = DirectBufferAccess.getAddress(bb)
 

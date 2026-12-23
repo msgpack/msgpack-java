@@ -25,7 +25,7 @@ MessagePack-Java is a binary serialization library that provides a fast and comp
 ./sbt "testOnly *TestClass -- -z pattern"  # Run tests matching pattern
 
 # Test with universal buffer mode (for compatibility testing)
-./sbt test -J-Dmsgpack.universal-buffer=true
+./sbt testFull -J-Dmsgpack.universal-buffer=true
 ```
 
 ### Code Quality
@@ -73,7 +73,7 @@ The msgpack-jackson module provides:
 
 ## Important JVM Options
 
-For JDK 17+ compatibility, these options are automatically added:
+For JDK 17+ compatibility (including JDK 25), these options are automatically added:
 ```
 --add-opens=java.base/java.nio=ALL-UNNAMED
 --add-opens=java.base/sun.nio.ch=ALL-UNNAMED

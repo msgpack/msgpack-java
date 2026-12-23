@@ -42,13 +42,24 @@ dependencies {
 
 - [Usage examples](https://github.com/msgpack/msgpack-java/blob/develop/msgpack-core/src/test/java/org/msgpack/core/example/MessagePackExample.java)
 
-### Java 17 Support
+### Java 17 or Later
 
-For using DirectByteBuffer (off-heap memory access methods) in JDK17, you need to specify two JVM options:
+msgpack-java is tested with JDK 8, 11, 17, 21, and 25.
+
+For using DirectByteBuffer (off-heap memory access methods) in JDK 17 or later, you need to specify two JVM options:
 ```
 --add-opens=java.base/java.nio=ALL-UNNAMED
 --add-opens=java.base/sun.nio.ch=ALL-UNNAMED
 ```
+
+JDK 24 and later, including JDK 25, print a warning at startup because msgpack-core uses `sun.misc.Unsafe` for fast memory access:
+```
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+```
+msgpack-java still works. To remove the warning, use one of these JVM options:
+
+- `--sun-misc-unsafe-memory-access=allow` keeps using `sun.misc.Unsafe`. JDK 22 and earlier don't recognize this option and fail to start.
+- `-Dmsgpack.universal-buffer=true` uses a `ByteBuffer`-based implementation instead of `sun.misc.Unsafe`. It doesn't need the `--add-opens` options above, but it can be slower.
 
 
 ### Integration with Jackson ObjectMapper (jackson-databind)
