@@ -457,16 +457,9 @@ When you want to use non-String value as a key of Map, use `MessagePackKeySerial
 
 ### Serialize a nested object that also serializes
 
-When you serialize an object that has a nested object also serializing with ObjectMapper and MessagePackFactory like the following code, it throws NullPointerException since the nested MessagePackFactory modifies a shared state stored in ThreadLocal.
+An object can serialize other objects with `MessagePackFactory` while it's being serialized, like the following code. You can also use multiple generators on the same thread at the same time. Each generator writes only to its own output.
 
 ```java
-  @Test
-  public void testNestedSerialization() throws Exception
-  {
-      ObjectMapper objectMapper = new MessagePackMapper();
-      objectMapper.writeValueAsBytes(new OuterClass());
-  }
-
   public class OuterClass
   {
     public String getInner() throws JsonProcessingException
@@ -486,9 +479,29 @@ When you serialize an object that has a nested object also serializing with Obje
   }
 ```
 
-There are a few options to fix this issue, but they introduce performance degredations while this usage is a corner case. A workaround that doesn't affect performance is to call `MessagePackFactory#setReuseResourceInGenerator(false)`. It might be inconvenient to call the API for users, but it's a reasonable tradeoff with performance for now.
+`MessagePackFactory` reuses an internal buffer per thread. A generator takes the buffer only while it has unwritten data, and another generator that works at the same time allocates its own buffer. To always allocate a new buffer, call `MessagePackFactory#setReuseResourceInGenerator(false)`.
+
+In version 0.9.13 and earlier, generators used at the same time on a thread could fail with NullPointerException or write to each other's output. Call `setReuseResourceInGenerator(false)` in these versions.
+
+You can also use multiple parsers on the same thread at the same time, for example, when a custom deserializer reads other MessagePack data with `ObjectMapper`. A parser reuses the resources of a previous parser only after that parser is closed. In version 0.9.14 and earlier, parsers used at the same time on a thread could read each other's data. Call `setReuseResourceInParser(false)` in these versions.
+
+### Read untrusted data
+
+The parser applies these limits of Jackson's `StreamReadConstraints` and throws `StreamConstraintsException` when data exceeds them:
+
+- `maxNestingDepth`: depth of arrays and maps (1,000 by default)
+- `maxStringLength`: length of a string value (20,000,000 by default)
+- `maxNameLength`: length of a map key (50,000 by default)
+
+The limits don't apply to the size of binary and extension type values. To change the limits, set them to the factory:
 
 ```java
-  ObjectMapper objectMapper = new ObjectMapper(
-    new MessagePackFactory().setReuseResourceInGenerator(false));
+  MessagePackFactory factory = new MessagePackFactory();
+  factory.setStreamReadConstraints(
+      StreamReadConstraints.builder().maxNestingDepth(2000).build());
+  ObjectMapper objectMapper = new ObjectMapper(factory);
 ```
+
+Jackson represents a map key as a field name, so the parser converts scalar keys to strings. For example, `1`, `true` and nil become `"1"`, `"true"` and `"null"`. It rejects a map that has an array or a map as a key with `JsonParseException`.
+
+Reading a number as `int` or `long` throws `InputCoercionException` if the value is out of range. Reading NaN or Infinity as an integer, `BigInteger` or `BigDecimal` also throws it.

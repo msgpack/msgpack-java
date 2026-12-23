@@ -276,6 +276,17 @@ public class MessageBuffer
     }
 
     /**
+     * Unsafe memory access has no boundary check, so ranges must be validated before copying memory.
+     */
+    static void checkRange(int offset, int length, int size)
+    {
+        // This is negative if any of the values is negative or offset + length overflows
+        if ((offset | length | (offset + length) | (size - (offset + length))) < 0) {
+            throw new IndexOutOfBoundsException(String.format("offset %d, length %d is out of bounds for size %d", offset, length, size));
+        }
+    }
+
+    /**
      * Creates a new MessageBuffer instance backed by a java heap array
      *
      * @param arr
@@ -284,6 +295,7 @@ public class MessageBuffer
     private static MessageBuffer newMessageBuffer(byte[] arr, int off, int len)
     {
         checkNotNull(arr);
+        checkRange(off, len, arr.length);
         if (mbArrConstructor != null) {
             return newInstance(mbArrConstructor, arr, off, len);
         }
@@ -429,7 +441,7 @@ public class MessageBuffer
             return this;
         }
         else {
-            checkArgument(offset + length <= size());
+            checkArgument(offset >= 0 && length >= 0 && offset <= size() - length);
             return new MessageBuffer(base, address + offset, length);
         }
     }
@@ -482,6 +494,8 @@ public class MessageBuffer
 
     public void getBytes(int index, byte[] dst, int dstOffset, int length)
     {
+        checkRange(index, length, size);
+        checkRange(dstOffset, length, dst.length);
         unsafe.copyMemory(base, address + index, dst, ARRAY_BYTE_BASE_OFFSET + dstOffset, length);
     }
 
@@ -542,12 +556,15 @@ public class MessageBuffer
 
     public void putBytes(int index, byte[] src, int srcOffset, int length)
     {
+        checkRange(srcOffset, length, src.length);
+        checkRange(index, length, size);
         unsafe.copyMemory(src, ARRAY_BYTE_BASE_OFFSET + srcOffset, base, address + index, length);
     }
 
     public void putByteBuffer(int index, ByteBuffer src, int len)
     {
-        assert (len <= src.remaining());
+        checkRange(0, len, src.remaining());
+        checkRange(index, len, size);
         assert (!isUniversalBuffer);
 
         if (src.isDirect()) {
@@ -556,16 +573,16 @@ public class MessageBuffer
         }
         else if (src.hasArray()) {
             byte[] srcArray = src.array();
-            unsafe.copyMemory(srcArray, ARRAY_BYTE_BASE_OFFSET + src.position(), base, address + index, len);
+            unsafe.copyMemory(srcArray, ARRAY_BYTE_BASE_OFFSET + src.arrayOffset() + src.position(), base, address + index, len);
             src.position(src.position() + len);
         }
         else {
             if (hasArray()) {
-                src.get((byte[]) base, index, len);
+                src.get((byte[]) base, arrayOffset() + index, len);
             }
             else {
                 for (int i = 0; i < len; ++i) {
-                    unsafe.putByte(base, address + index, src.get());
+                    unsafe.putByte(base, address + index + i, src.get());
                 }
             }
         }
@@ -573,6 +590,8 @@ public class MessageBuffer
 
     public void putMessageBuffer(int index, MessageBuffer src, int srcOffset, int len)
     {
+        checkRange(srcOffset, len, src.size);
+        checkRange(index, len, size);
         unsafe.copyMemory(src.base, src.address + srcOffset, base, address + index, len);
     }
 
@@ -585,6 +604,7 @@ public class MessageBuffer
      */
     public ByteBuffer sliceAsByteBuffer(int index, int length)
     {
+        checkRange(index, length, size);
         if (hasArray()) {
             return ByteBuffer.wrap((byte[]) base, (int) ((address - ARRAY_BYTE_BASE_OFFSET) + index), length);
         }
@@ -641,6 +661,8 @@ public class MessageBuffer
      */
     public void copyTo(int index, MessageBuffer dst, int offset, int length)
     {
+        checkRange(index, length, size);
+        checkRange(offset, length, dst.size);
         unsafe.copyMemory(base, address + index, dst.base, dst.address + offset, length);
     }
 

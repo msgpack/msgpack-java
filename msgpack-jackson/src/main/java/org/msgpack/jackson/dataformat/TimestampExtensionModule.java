@@ -65,8 +65,7 @@ public class TimestampExtensionModule
         {
             MessagePackExtensionType ext = p.readValueAs(MessagePackExtensionType.class);
             if (ext.getType() != EXT_TYPE) {
-                throw new RuntimeException(
-                        String.format("Unexpected extension type (0x%X) for Instant object", ext.getType()));
+                return ctxt.reportInputMismatch(this, "Unexpected extension type (0x%X) for Instant object", ext.getType());
             }
 
             // MEMO: Reusing this MessageUnpacker instance would improve the performance

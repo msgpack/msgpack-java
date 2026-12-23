@@ -5,7 +5,7 @@ Global / onChangedBuildSource := ReloadOnSourceChanges
 // For performance testing, ensure each test run one-by-one
 Global / concurrentRestrictions := Seq(Tags.limit(Tags.Test, 1))
 
-val AIRFRAME_VERSION = "2026.2.2"
+val AIRFRAME_VERSION = "2026.2.4"
 
 // Use dynamic snapshot version strings for non tagged versions
 ThisBuild / dynverSonatypeSnapshots := true
@@ -115,8 +115,8 @@ val buildSettings = Seq[Setting[?]](
   Test / compile    := Def.uncached((Test / compile).dependsOn(Test / jcheckStyle).value)
 )
 
-val junitJupiter   = "org.junit.jupiter" % "junit-jupiter"        % "5.14.4" % "test"
-val junitVintage   = "org.junit.vintage" % "junit-vintage-engine" % "5.14.4" % "test"
+val junitJupiter   = "org.junit.jupiter" % "junit-jupiter"        % "5.14.5" % "test"
+val junitVintage   = "org.junit.vintage" % "junit-vintage-engine" % "5.14.5" % "test"
 val junitInterface = "com.github.sbt"    % "junit-interface"      % "0.13.3" % "test"
 
 // Project settings
@@ -180,7 +180,7 @@ lazy val msgpackCore = Project(id = "msgpack-core", base = file("msgpack-core"))
         "org.wvlet.airframe" %% "airframe-json" % AIRFRAME_VERSION % "test",
         "org.wvlet.airframe" %% "airspec"       % AIRFRAME_VERSION % "test",
         // Add property testing support with forAll methods
-        "org.scalacheck" %% "scalacheck" % "1.19.0" % "test",
+        "org.scalacheck" %% "scalacheck" % "1.20.0" % "test",
         // For performance comparison with msgpack v6
         "org.msgpack" % "msgpack" % "0.6.12" % "test",
         // For integration test with Akka
@@ -202,9 +202,10 @@ lazy val msgpackJackson = Project(id = "msgpack-jackson", base = file("msgpack-j
     OsgiKeys.exportPackage      := Seq("org.msgpack.jackson", "org.msgpack.jackson.dataformat"),
     libraryDependencies ++=
       Seq(
-        "com.fasterxml.jackson.core" % "jackson-databind" % "2.22.1",
+        "com.fasterxml.jackson.core" % "jackson-databind" % "2.22.4",
         junitJupiter,
         junitVintage,
+        // sbt finds no JUnit 5 tests without this interface
         "com.github.sbt.junit" % "jupiter-interface" % JupiterKeys.jupiterVersion.value % "test",
         "org.apache.commons"   % "commons-math3"     % "3.6.1"                          % "test"
       ),
