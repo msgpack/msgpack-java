@@ -56,8 +56,10 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
     strategy:
+      # Report the results of all JDKs even if one of them fails
+      fail-fast: false
       matrix:
-        java: ['8', '11', '17', '21', '24']
+        java: ['8', '11', '17', '21', '25']
     steps:
       - uses: actions/checkout@v7
       # The JDK under test: msgpack-core forks its tests onto this JDK (via
@@ -85,4 +87,21 @@ jobs:
       - name: Universal Buffer Test
         env:
           TEST_JAVA_HOME: ${{ steps.target-jdk.outputs.path }}
-        run: ./sbt test -J-Dmsgpack.universal-buffer=true
+        # testFull ignores cached results. The cache key of sbt doesn't include JVM options,
+        # so "test" would only replay the results of the previous step
+        run: ./sbt testFull -J-Dmsgpack.universal-buffer=true
+
+  # The single required status check for PRs, so that changing the jobs or the JDK
+  # matrix above doesn't need a change in the repository ruleset.
+  pass:
+    name: pass
+    runs-on: ubuntu-latest
+    needs: [changes, code_format, test]
+    # Without always(), this job would be skipped when a needed job fails, and
+    # GitHub treats a skipped required check as passed
+    if: ${{ always() }}
+    steps:
+      # Skipped jobs are fine: docs-only changes skip code_format and test
+      - name: Check the results of all jobs
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: exit 1

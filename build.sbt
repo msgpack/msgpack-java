@@ -57,6 +57,10 @@ ThisBuild / developers :=
     )
   )
 
+// This must be a setting: sbt caches the result of the javaOptions task on disk, and reading
+// sys.props there directly would leak the value into later runs without the property
+val universalBufferOptions = settingKey[Seq[String]]("JVM options to select the buffer type")
+
 val buildSettings = Seq[Setting[?]](
   organization         := "org.msgpack",
   organizationName     := "MessagePack",
@@ -78,6 +82,10 @@ val buildSettings = Seq[Setting[?]](
   scalacOptions ++=
     Seq("-encoding", "UTF-8", "-deprecation", "-unchecked", "-feature", "-release", "8"),
   Test / javaOptions ++= Seq("-ea"),
+  // Tests run in a forked JVM, which doesn't inherit the system properties of sbt
+  universalBufferOptions :=
+    sys.props.get("msgpack.universal-buffer").map(v => s"-Dmsgpack.universal-buffer=${v}").toSeq,
+  Test / javaOptions ++= universalBufferOptions.value,
   // sbt 2 itself requires JDK 17+ to run, but each CI lane still needs to compile and
   // test against its own target JDK (e.g. 8) to faithfully reproduce runtime behavior:
   // javac resolves API calls against whichever JDK actually runs it (-source/-target
