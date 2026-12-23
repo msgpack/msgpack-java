@@ -26,6 +26,7 @@ import com.fasterxml.jackson.databind.introspect.JacksonAnnotationIntrospector;
 import org.junit.jupiter.api.Test;
 import org.msgpack.core.MessagePack;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.util.Collection;
 import java.util.HashMap;
@@ -35,6 +36,7 @@ import static org.hamcrest.CoreMatchers.instanceOf;
 import static org.hamcrest.CoreMatchers.is;
 import static org.hamcrest.CoreMatchers.notNullValue;
 import static org.hamcrest.CoreMatchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.hamcrest.MatcherAssert.assertThat;
 
@@ -158,5 +160,24 @@ public class MessagePackFactoryTest
             throws IOException
     {
         assertCopy(true);
+    }
+
+    @Test
+    public void copyKeepsSupportIntegerKeys() throws IOException
+    {
+        for (boolean supported : new boolean[] {true, false}) {
+            JsonFactory copied = new MessagePackFactory().setSupportIntegerKeys(supported).copy();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            try (JsonGenerator generator = copied.createGenerator(out)) {
+                generator.writeStartObject();
+                generator.writeFieldId(1);
+                generator.writeNull();
+                generator.writeEndObject();
+            }
+            byte[] expected = supported
+                    ? new byte[] {(byte) 0x81, 1, (byte) 0xc0}
+                    : new byte[] {(byte) 0x81, (byte) 0xa1, '1', (byte) 0xc0};
+            assertArrayEquals(expected, out.toByteArray());
+        }
     }
 }

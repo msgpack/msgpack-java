@@ -15,6 +15,7 @@
 //
 package org.msgpack.jackson.dataformat;
 
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,6 +28,7 @@ import java.io.IOException;
 import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class TimestampExtensionModuleTest
 {
@@ -214,5 +216,20 @@ public class TimestampExtensionModuleTest
 
         SingleInstant deserialized = objectMapper.readValue(bytes, SingleInstant.class);
         assertEquals(instant, deserialized.instant);
+    }
+
+    @Test
+    public void otherValuesAreRejectedAsInstant()
+    {
+        byte[][] inputs = {
+                // Extension type 5, bin, int and str
+                {(byte) 0xd4, 5, 0},
+                {(byte) 0xc4, 1, 0},
+                {1},
+                {(byte) 0xa1, 'a'},
+        };
+        for (byte[] data : inputs) {
+            assertThrows(JsonMappingException.class, () -> objectMapper.readValue(data, Instant.class));
+        }
     }
 }

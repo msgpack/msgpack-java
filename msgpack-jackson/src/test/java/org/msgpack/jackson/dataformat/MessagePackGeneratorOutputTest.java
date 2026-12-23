@@ -26,6 +26,8 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Arrays;
 
@@ -209,5 +211,51 @@ public class MessagePackGeneratorOutputTest
                 assertEquals(d, unpacker.unpackDouble());
             }
         }
+    }
+
+    private interface Writing
+    {
+        void write(JsonGenerator generator) throws IOException;
+    }
+
+    private byte[] write(Writing writing) throws IOException
+    {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (JsonGenerator generator = factory.createGenerator(out)) {
+            generator.writeStartArray();
+            writing.write(generator);
+            generator.writeEndArray();
+        }
+        return out.toByteArray();
+    }
+
+    @Test
+    public void onlyTheGivenRangeIsWritten() throws IOException
+    {
+        // Both ASCII and multibyte text
+        for (String text : new String[] {"cde", "c\u3042e"}) {
+            byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
+            byte[] data = ("ab" + text + "fg").getBytes(StandardCharsets.UTF_8);
+            String chars = "ab" + text + "fg";
+
+            byte[] expected = write(g -> g.writeString(text));
+            assertArrayEquals(expected, write(g -> g.writeUTF8String(data, 2, utf8.length)));
+            assertArrayEquals(expected, write(g -> g.writeRawUTF8String(data, 2, utf8.length)));
+            assertArrayEquals(expected, write(g -> g.writeString(chars.toCharArray(), 2, 3)));
+            assertArrayEquals(expected, write(g -> g.writeRaw(chars.toCharArray(), 2, 3)));
+            assertArrayEquals(expected, write(g -> g.writeRaw(chars, 2, 3)));
+
+            assertArrayEquals(write(g -> g.writeBinary(utf8)), write(g -> g.writeBinary(data, 2, utf8.length)));
+        }
+    }
+
+    @Test
+    public void byteBufferIsWrittenFromItsPosition() throws IOException
+    {
+        ByteBuffer buffer = ByteBuffer.wrap(new byte[] {1, 2, 3, 4, 5});
+        buffer.position(2).limit(4);
+        byte[] expected = objectMapper.writeValueAsBytes(new byte[] {3, 4});
+        assertArrayEquals(expected, objectMapper.writeValueAsBytes(buffer));
+        assertArrayEquals(expected, objectMapper.writeValueAsBytes(buffer.slice()));
     }
 }

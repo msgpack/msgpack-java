@@ -38,6 +38,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.msgpack.jackson.dataformat.JavaInfo.STRING_VALUE_FIELD_IS_CHARS;
@@ -345,7 +346,7 @@ public class MessagePackGenerator
             int len = bb.remaining();
             if (bb.hasArray()) {
                 messagePacker.packBinaryHeader(len);
-                messagePacker.writePayload(bb.array(), bb.arrayOffset(), len);
+                messagePacker.writePayload(bb.array(), bb.arrayOffset() + bb.position(), len);
             }
             else {
                 byte[] data = new byte[len];
@@ -446,8 +447,8 @@ public class MessagePackGenerator
     private byte[] getBytesIfAscii(char[] chars, int offset, int len)
     {
         byte[] bytes = new byte[len];
-        for (int i = offset; i < offset + len; i++) {
-            char c = chars[i];
+        for (int i = 0; i < len; i++) {
+            char c = chars[offset + i];
             if (c >= 0x80) {
                 return null;
             }
@@ -489,16 +490,8 @@ public class MessagePackGenerator
     private void writeByteArrayTextValue(byte[] text, int offset, int len) throws IOException
     {
         if (areAllAsciiBytes(text, offset, len)) {
-            addValueNode(new AsciiCharString(text));
-            return;
-        }
-        addValueNode(new String(text, offset, len, DEFAULT_CHARSET));
-    }
-
-    private void writeByteArrayTextKey(byte[] text, int offset, int len) throws IOException
-    {
-        if (areAllAsciiBytes(text, offset, len)) {
-            addValueNode(new AsciiCharString(text));
+            boolean isWholeArray = offset == 0 && len == text.length;
+            addValueNode(new AsciiCharString(isWholeArray ? text : Arrays.copyOfRange(text, offset, offset + len)));
             return;
         }
         addValueNode(new String(text, offset, len, DEFAULT_CHARSET));

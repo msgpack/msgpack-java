@@ -246,4 +246,43 @@ class MessageBufferTest extends AirSpec with Benchmark:
       )
   }
 
+  test("put a part of ByteBuffer") {
+    def source: ByteBuffer =
+      val b = ByteBuffer.wrap(Array[Byte](1, 2, 3, 4, 5, 6))
+      b.position(2)
+      b
+    def direct: ByteBuffer =
+      val b = ByteBuffer.allocateDirect(6)
+      b.put(Array[Byte](1, 2, 3, 4, 5, 6))
+      b.position(2)
+      b
+
+    val sources = Seq(
+      "heap"             -> source,
+      "sliced heap"      -> source.slice(),
+      "read-only heap"   -> source.asReadOnlyBuffer(),
+      "sliced read-only" -> source.slice().asReadOnlyBuffer(),
+      "direct"           -> direct,
+      "sliced direct"    -> direct.slice(),
+      "read-only direct" -> direct.asReadOnlyBuffer()
+    )
+    val targets = Seq[(String, () => MessageBuffer)](
+      "array"        -> (() => MessageBuffer.wrap(new Array[Byte](6))),
+      "sliced array" -> (() => MessageBuffer.wrap(new Array[Byte](8)).slice(2, 6)),
+      "direct"       -> (() => MessageBuffer.wrap(ByteBuffer.allocateDirect(6)))
+    )
+    for
+      (srcName, original)     <- sources
+      (targetName, newTarget) <- targets
+      if !(universal && targetName == "direct")
+    do
+      val src    = original.duplicate()
+      val start  = src.position()
+      val target = newTarget()
+      target.putByteBuffer(1, src, 3)
+      val written = (0 until target.size()).map(target.getByte(_).toInt)
+      (srcName, targetName, written) shouldBe (srcName, targetName, IndexedSeq(0, 3, 4, 5, 0, 0))
+      src.position() shouldBe start + 3
+  }
+
 end MessageBufferTest
