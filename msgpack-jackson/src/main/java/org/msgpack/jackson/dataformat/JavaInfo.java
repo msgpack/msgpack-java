@@ -22,18 +22,28 @@ public final class JavaInfo
 {
     static final Supplier<Boolean> STRING_VALUE_FIELD_IS_CHARS;
     static {
-        boolean stringValueFieldIsChars = false;
-        try {
-            Field stringValueField = String.class.getDeclaredField("value");
-            stringValueFieldIsChars = stringValueField.getType() == char[].class;
-        }
-        catch (NoSuchFieldException ignored) {
-        }
-        if (stringValueFieldIsChars) {
+        if (isStringValueFieldChars(System.getProperty("java.vm.name"))) {
             STRING_VALUE_FIELD_IS_CHARS = () -> true;
         }
         else {
             STRING_VALUE_FIELD_IS_CHARS = () -> false;
+        }
+    }
+
+    static boolean isStringValueFieldChars(String vmName)
+    {
+        // Android's String has no "value" field, so the reflective lookup
+        // below always fails there and ART logs the missing field to logcat
+        // in every process. Skip it and return the same result it reaches.
+        if ("Dalvik".equals(vmName)) {
+            return false;
+        }
+        try {
+            Field stringValueField = String.class.getDeclaredField("value");
+            return stringValueField.getType() == char[].class;
+        }
+        catch (NoSuchFieldException ignored) {
+            return false;
         }
     }
 
