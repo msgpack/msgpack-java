@@ -481,6 +481,8 @@ An object can serialize other objects with `MessagePackFactory` while it's being
 
 In version 0.9.13 and earlier, generators used at the same time on a thread could fail with NullPointerException or write to each other's output. Call `setReuseResourceInGenerator(false)` in these versions.
 
+You can also use multiple parsers on the same thread at the same time, for example, when a custom deserializer reads other MessagePack data with `ObjectMapper`. A parser reuses the resources of a previous parser only after that parser is closed. In version 0.9.14 and earlier, parsers used at the same time on a thread could read each other's data. Call `setReuseResourceInParser(false)` in these versions.
+
 ### Read untrusted data
 
 The parser applies these limits of Jackson's `StreamReadConstraints` and throws `StreamConstraintsException` when data exceeds them:

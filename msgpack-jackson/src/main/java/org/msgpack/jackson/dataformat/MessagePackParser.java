@@ -47,8 +47,9 @@ import static org.msgpack.jackson.dataformat.JavaInfo.STRING_VALUE_FIELD_IS_CHAR
 public class MessagePackParser
         extends ParserMinimalBase
 {
-    private static final ThreadLocal<Tuple<Object, MessageUnpacker>> messageUnpackerHolder = new ThreadLocal<>();
     private final MessageUnpacker messageUnpacker;
+    // null if this parser doesn't reuse resources
+    private final ThreadLocalUnpacker threadLocalUnpacker;
 
     private static final BigInteger LONG_MIN = BigInteger.valueOf(Long.MIN_VALUE);
     private static final BigInteger LONG_MAX = BigInteger.valueOf(Long.MAX_VALUE);
@@ -115,26 +116,15 @@ public class MessagePackParser
         DupDetector dups = Feature.STRICT_DUPLICATE_DETECTION.enabledIn(features)
                 ? DupDetector.rootDetector(this) : null;
         streamReadContext = MessagePackReadContext.createRootContext(dups);
-        if (!reuseResourceInParser) {
-            messageUnpacker = MessagePack.newDefaultUnpacker(input);
-            return;
-        }
-
-        Tuple<Object, MessageUnpacker> messageUnpackerTuple = messageUnpackerHolder.get();
-        if (messageUnpackerTuple == null) {
-            messageUnpacker = MessagePack.newDefaultUnpacker(input);
+        if (reuseResourceInParser) {
+            // If AUTO_CLOSE_SOURCE is disabled, parsers can read values one after another from the same source
+            threadLocalUnpacker = ThreadLocalUnpacker.acquire(input, src, !isEnabled(JsonParser.Feature.AUTO_CLOSE_SOURCE));
+            messageUnpacker = threadLocalUnpacker.get();
         }
         else {
-            // Considering to reuse InputStream with JsonParser.Feature.AUTO_CLOSE_SOURCE,
-            // MessagePackParser needs to use the MessageUnpacker that has the same InputStream
-            // since it has buffer which has loaded the InputStream data ahead.
-            // However, it needs to call MessageUnpacker#reset when the source is different from the previous one.
-            if (isEnabled(JsonParser.Feature.AUTO_CLOSE_SOURCE) || messageUnpackerTuple.first() != src) {
-                messageUnpackerTuple.second().reset(input);
-            }
-            messageUnpacker = messageUnpackerTuple.second();
+            threadLocalUnpacker = null;
+            messageUnpacker = MessagePack.newDefaultUnpacker(input);
         }
-        messageUnpackerHolder.set(new Tuple<>(src, messageUnpacker));
     }
 
     public void setExtensionTypeCustomDeserializers(ExtensionTypeCustomDeserializers extTypeCustomDesers)
@@ -215,6 +205,11 @@ public class MessagePackParser
     @Override
     public JsonToken nextToken() throws IOException
     {
+        if (isClosed) {
+            // Another parser may be using the unpacker
+            _currToken = null;
+            return null;
+        }
         tokenPosition = messageUnpacker.getTotalReadBytes();
         type = Type.NONE;
 
@@ -634,13 +629,20 @@ public class MessagePackParser
     public void close()
             throws IOException
     {
+        if (isClosed) {
+            return;
+        }
+        isClosed = true;
+        boolean closeSource = isEnabled(JsonParser.Feature.AUTO_CLOSE_SOURCE);
         try {
-            if (isEnabled(JsonParser.Feature.AUTO_CLOSE_SOURCE)) {
+            if (closeSource) {
                 messageUnpacker.close();
             }
         }
         finally {
-            isClosed = true;
+            if (threadLocalUnpacker != null) {
+                threadLocalUnpacker.release(closeSource);
+            }
         }
     }
 
