@@ -188,7 +188,7 @@ lazy val msgpackJackson = Project(id = "msgpack-jackson", base = file("msgpack-j
     OsgiKeys.exportPackage      := Seq("org.msgpack.jackson", "org.msgpack.jackson.dataformat"),
     libraryDependencies ++=
       Seq(
-        "com.fasterxml.jackson.core" % "jackson-databind" % "2.22.4",
+        "com.fasterxml.jackson.core" % "jackson-databind" % "2.23.1",
         junitJupiter,
         junitVintage,
         // sbt finds no JUnit 5 tests without this interface
