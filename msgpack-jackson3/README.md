@@ -443,38 +443,28 @@ Map<String, TripleBytesPojo> deserializedMap =
 
 ### Serialize a nested object that also serializes
 
-When you serialize an object that has a nested object also serializing with ObjectMapper and MessagePackFactory like the following code, it throws NullPointerException since the nested MessagePackFactory modifies a shared state stored in ThreadLocal.
+An object can serialize other objects with `MessagePackFactory` while it's being serialized, like the following code. You can also use multiple generators on the same thread at the same time. Each generator writes only to its own output.
 
 ```java
-@Test
-public void testNestedSerialization() throws Exception
-{
-    ObjectMapper objectMapper = new MessagePackMapper();
-    objectMapper.writeValueAsBytes(new OuterClass());
-}
-
-public class OuterClass
-{
-  public String getInner() throws JacksonException
+  public class OuterClass
   {
-    ObjectMapper m = new MessagePackMapper();
-    m.writeValueAsBytes(new InnerClass());
-    return "EFG";
+    public String getInner() throws JacksonException
+    {
+      ObjectMapper m = new MessagePackMapper();
+      m.writeValueAsBytes(new InnerClass());
+      return "EFG";
+    }
   }
-}
 
-public class InnerClass
-{
-  public String getName()
+  public class InnerClass
   {
-    return "ABC";
+    public String getName()
+    {
+      return "ABC";
+    }
   }
-}
 ```
 
-There are a few options to fix this issue, but they introduce performance degradations while this usage is a corner case. A workaround that doesn't affect performance is to call `MessagePackFactory#setReuseResourceInGenerator(false)`. It might be inconvenient to call the API for users, but it's a reasonable tradeoff with performance for now.
+`MessagePackFactory` reuses an internal buffer per thread. A generator takes the buffer only while it has unwritten data, and another generator that works at the same time allocates its own buffer. To always allocate a new buffer, call `MessagePackFactory#setReuseResourceInGenerator(false)`.
 
-```java
-ObjectMapper objectMapper = new ObjectMapper(
-  new MessagePackFactory().setReuseResourceInGenerator(false));
-```
+You can also use multiple parsers on the same thread at the same time, for example, when a custom deserializer reads other MessagePack data with `ObjectMapper`. A parser reuses the resources of a previous parser only after that parser is closed.

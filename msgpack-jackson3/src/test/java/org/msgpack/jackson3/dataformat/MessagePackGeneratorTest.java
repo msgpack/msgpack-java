@@ -64,7 +64,6 @@ import static org.hamcrest.CoreMatchers.is;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -1271,12 +1270,12 @@ public class MessagePackGeneratorTest
         generator.writeEndObject();
         generator.close();
 
-        // Verify the null key round-trips as PROPERTY_NAME with null current name
+        // Verify the null key round-trips as PROPERTY_NAME with the name "null"
         try (JsonParser parser =
                 new MessagePackFactory().createParser(ObjectReadContext.empty(), baos.toByteArray())) {
             assertEquals(JsonToken.START_OBJECT, parser.nextToken());
             assertEquals(JsonToken.PROPERTY_NAME, parser.nextToken());
-            assertNull(parser.currentName());
+            assertEquals("null", parser.currentName());
             assertEquals(JsonToken.VALUE_NUMBER_INT, parser.nextToken());
             assertEquals(42, parser.getIntValue());
             assertEquals(JsonToken.END_OBJECT, parser.nextToken());

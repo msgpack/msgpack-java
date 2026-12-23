@@ -44,7 +44,6 @@ public class MessagePackParser
 {
     // Retained heap per idle thread: ~0.2 KB (MessageUnpacker with cleared input buffer).
     // Negligible compared to Jackson's own per-thread buffer retention.
-    private static final ThreadLocal<Tuple<Object, MessageUnpacker>> messageUnpackerHolder = new ThreadLocal<>();
     private final MessageUnpacker messageUnpacker;
 
     private static final BigInteger LONG_MIN = BigInteger.valueOf(Long.MIN_VALUE);
@@ -57,7 +56,10 @@ public class MessagePackParser
     private long currentPosition;
     private final IOContext ioContext;
     private ExtensionTypeCustomDeserializers extTypeCustomDesers;
-    private final boolean ownsThreadLocalUnpacker;
+    // null if this parser doesn't reuse resources
+    private final ThreadLocalUnpacker threadLocalUnpacker;
+    // A byte array has no data loaded ahead, so parsers always read it from the beginning
+    private final boolean isByteArray;
 
     private enum Type
     {
@@ -70,6 +72,8 @@ public class MessagePackParser
     private boolean booleanValue;
     private byte[] bytesValue;
     private String stringValue;
+    // Avoids allocating a temporary array for each short string
+    private final byte[] shortStringBytes = new byte[64];
     private BigInteger biValue;
     private MessagePackExtensionType extensionTypeValue;
 
@@ -87,32 +91,17 @@ public class MessagePackParser
         DupDetector dups = StreamReadFeature.STRICT_DUPLICATE_DETECTION.enabledIn(streamReadFeatures)
                 ? DupDetector.rootDetector(this) : null;
         streamReadContext = MessagePackReadContext.createRootContext(dups);
-        if (!reuseResourceInParser) {
-            messageUnpacker = MessagePack.newDefaultUnpacker(input);
-            ownsThreadLocalUnpacker = false;
-            return;
-        }
-
-        Tuple<Object, MessageUnpacker> messageUnpackerTuple = messageUnpackerHolder.get();
-        if (messageUnpackerTuple == null) {
-            messageUnpacker = MessagePack.newDefaultUnpacker(input);
+        isByteArray = src instanceof byte[];
+        if (reuseResourceInParser) {
+            // If AUTO_CLOSE_SOURCE is disabled, parsers can read values one after another from the same stream
+            boolean continueSource = !StreamReadFeature.AUTO_CLOSE_SOURCE.enabledIn(streamReadFeatures) && !isByteArray;
+            threadLocalUnpacker = ThreadLocalUnpacker.acquire(input, src, continueSource);
+            messageUnpacker = threadLocalUnpacker.get();
         }
         else {
-            // Considering to reuse InputStream with StreamReadFeature.AUTO_CLOSE_SOURCE,
-            // MessagePackParser needs to use the MessageUnpacker that has the same InputStream
-            // since it has buffer which has loaded the InputStream data ahead.
-            // However, it needs to call MessageUnpacker#reset when the source is different from the previous one.
-            Object cachedSrc = messageUnpackerTuple.first();
-            if (StreamReadFeature.AUTO_CLOSE_SOURCE.enabledIn(streamReadFeatures) || cachedSrc != src || src instanceof byte[]) {
-                // reset() replaces the internal MessageBufferInput and clears the unpacker's
-                // internal read buffer to EMPTY_BUFFER. The old ArrayBufferInput becomes
-                // unreachable here (we discard the return value), so its byte[] is GC-eligible.
-                messageUnpackerTuple.second().reset(input);
-            }
-            messageUnpacker = messageUnpackerTuple.second();
+            threadLocalUnpacker = null;
+            messageUnpacker = MessagePack.newDefaultUnpacker(input);
         }
-        messageUnpackerHolder.set(new Tuple<>(src, messageUnpacker));
-        ownsThreadLocalUnpacker = true;
     }
 
     public void setExtensionTypeCustomDeserializers(ExtensionTypeCustomDeserializers extTypeCustomDesers)
@@ -126,9 +115,39 @@ public class MessagePackParser
         return PackageVersion.VERSION;
     }
 
-    private String unpackString(MessageUnpacker messageUnpacker) throws IOException
+    private String unpackString(boolean isPropertyName) throws IOException
     {
-        return messageUnpacker.unpackString();
+        int len = messageUnpacker.unpackRawStringHeader();
+        validateTextLength(minCharLength(len), isPropertyName);
+        String text;
+        if (len <= shortStringBytes.length) {
+            messageUnpacker.readPayload(shortStringBytes, 0, len);
+            text = new String(shortStringBytes, 0, len, MessagePack.UTF8);
+        }
+        else {
+            text = new String(messageUnpacker.readPayload(len), MessagePack.UTF8);
+        }
+        validateTextLength(text.length(), isPropertyName);
+        return text;
+    }
+
+    /**
+     * Returns the smallest number of chars that the given number of UTF-8 bytes can be decoded to. This allows for
+     * rejecting too long text before reading it, without rejecting multibyte text within the limit.
+     */
+    private static int minCharLength(int utf8Length)
+    {
+        return utf8Length / 3 + (utf8Length % 3 == 0 ? 0 : 1);
+    }
+
+    private void validateTextLength(int length, boolean isPropertyName)
+    {
+        if (isPropertyName) {
+            _streamReadConstraints.validateNameLength(length);
+        }
+        else {
+            _streamReadConstraints.validateStringLength(length);
+        }
     }
 
     @Override
@@ -142,8 +161,25 @@ public class MessagePackParser
         }
     }
 
+    private JsonToken propertyName(String name)
+    {
+        _streamReadConstraints.validateNameLength(name.length());
+        streamReadContext.setCurrentName(name);
+        return JsonToken.PROPERTY_NAME;
+    }
+
+    private JsonToken unsupportedMapKey(ValueType valueType)
+    {
+        return _reportError(valueType + " is not supported as a map key, since it can't be represented as a property name");
+    }
+
     private JsonToken _nextToken() throws IOException
     {
+        if (isClosed) {
+            // Another parser may be using the unpacker
+            _currToken = null;
+            return null;
+        }
         type = null;
         tokenPosition = messageUnpacker.getTotalReadBytes();
 
@@ -175,11 +211,9 @@ public class MessagePackParser
         switch (valueType) {
             case STRING:
                 type = Type.STRING;
-                stringValue = unpackString(messageUnpacker);
-                _streamReadConstraints.validateStringLength(stringValue.length());
+                stringValue = unpackString(isObjectValueSet);
                 if (isObjectValueSet) {
-                    streamReadContext.setCurrentName(stringValue);
-                    nextToken = JsonToken.PROPERTY_NAME;
+                    nextToken = propertyName(stringValue);
                 }
                 else {
                     nextToken = JsonToken.VALUE_STRING;
@@ -217,8 +251,7 @@ public class MessagePackParser
                 }
 
                 if (isObjectValueSet) {
-                    streamReadContext.setCurrentName(String.valueOf(v));
-                    nextToken = JsonToken.PROPERTY_NAME;
+                    nextToken = propertyName(String.valueOf(v));
                 }
                 else {
                     nextToken = JsonToken.VALUE_NUMBER_INT;
@@ -228,8 +261,7 @@ public class MessagePackParser
                 type = Type.NULL;
                 messageUnpacker.unpackNil();
                 if (isObjectValueSet) {
-                    streamReadContext.setCurrentName(null);
-                    nextToken = JsonToken.PROPERTY_NAME;
+                    nextToken = propertyName("null");
                 }
                 else {
                     nextToken = JsonToken.VALUE_NULL;
@@ -240,8 +272,7 @@ public class MessagePackParser
                 type = Type.BOOL;
                 booleanValue = b;
                 if (isObjectValueSet) {
-                    streamReadContext.setCurrentName(Boolean.toString(b));
-                    nextToken = JsonToken.PROPERTY_NAME;
+                    nextToken = propertyName(Boolean.toString(b));
                 }
                 else {
                     nextToken = b ? JsonToken.VALUE_TRUE : JsonToken.VALUE_FALSE;
@@ -251,8 +282,7 @@ public class MessagePackParser
                 type = Type.DOUBLE;
                 doubleValue = messageUnpacker.unpackDouble();
                 if (isObjectValueSet) {
-                    streamReadContext.setCurrentName(String.valueOf(doubleValue));
-                    nextToken = JsonToken.PROPERTY_NAME;
+                    nextToken = propertyName(String.valueOf(doubleValue));
                 }
                 else {
                     nextToken = JsonToken.VALUE_NUMBER_FLOAT;
@@ -261,22 +291,32 @@ public class MessagePackParser
             case BINARY:
                 type = Type.BYTES;
                 int len = messageUnpacker.unpackBinaryHeader();
-                _streamReadConstraints.validateStringLength(len);
+                if (isObjectValueSet) {
+                    validateTextLength(minCharLength(len), true);
+                }
+                else {
+                    _streamReadConstraints.validateStringLength(len);
+                }
                 bytesValue = messageUnpacker.readPayload(len);
                 if (isObjectValueSet) {
-                    streamReadContext.setCurrentName(new String(bytesValue, MessagePack.UTF8));
-                    nextToken = JsonToken.PROPERTY_NAME;
+                    nextToken = propertyName(new String(bytesValue, MessagePack.UTF8));
                 }
                 else {
                     nextToken = JsonToken.VALUE_EMBEDDED_OBJECT;
                 }
                 break;
             case ARRAY:
+                if (isObjectValueSet) {
+                    return unsupportedMapKey(valueType);
+                }
                 nextToken = JsonToken.START_ARRAY;
                 streamReadContext = streamReadContext.createChildArrayContext(messageUnpacker.unpackArrayHeader());
                 _streamReadConstraints.validateNestingDepth(streamReadContext.getNestingDepth());
                 break;
             case MAP:
+                if (isObjectValueSet) {
+                    return unsupportedMapKey(valueType);
+                }
                 nextToken = JsonToken.START_OBJECT;
                 streamReadContext = streamReadContext.createChildObjectContext(messageUnpacker.unpackMapHeader());
                 _streamReadConstraints.validateNestingDepth(streamReadContext.getNestingDepth());
@@ -287,8 +327,7 @@ public class MessagePackParser
                 _streamReadConstraints.validateStringLength(header.getLength());
                 extensionTypeValue = new MessagePackExtensionType(header.getType(), messageUnpacker.readPayload(header.getLength()));
                 if (isObjectValueSet) {
-                    streamReadContext.setCurrentName(deserializedExtensionTypeValue().toString());
-                    nextToken = JsonToken.PROPERTY_NAME;
+                    nextToken = propertyName(deserializedExtensionTypeValue().toString());
                 }
                 else {
                     nextToken = JsonToken.VALUE_EMBEDDED_OBJECT;
@@ -347,7 +386,8 @@ public class MessagePackParser
     @Override
     public char[] getStringCharacters()
     {
-        return getString().toCharArray();
+        String text = getString();
+        return text == null ? null : text.toCharArray();
     }
 
     @Override
@@ -359,7 +399,8 @@ public class MessagePackParser
     @Override
     public int getStringLength()
     {
-        return getString().length();
+        String text = getString();
+        return text == null ? 0 : text.length();
     }
 
     @Override
@@ -512,7 +553,7 @@ public class MessagePackParser
                 if (!Double.isFinite(doubleValue)) {
                     return _reportError("Cannot convert non-finite double (" + doubleValue + ") to BigInteger");
                 }
-                return BigDecimal.valueOf(doubleValue).toBigInteger(); // truncates fractional part
+                return new BigDecimal(doubleValue).toBigInteger(); // truncates fractional part
             case BIG_INT:
                 return biValue;
             case NULL:
@@ -681,27 +722,16 @@ public class MessagePackParser
     @Override
     protected void _closeInput() throws IOException
     {
-        if (StreamReadFeature.AUTO_CLOSE_SOURCE.enabledIn(_streamReadFeatures)) {
-            messageUnpacker.close();
+        // Closing the input of a byte array releases the reference to the array
+        boolean closeSource = isByteArray || StreamReadFeature.AUTO_CLOSE_SOURCE.enabledIn(_streamReadFeatures);
+        try {
+            if (closeSource) {
+                messageUnpacker.close();
+            }
         }
-        if (ownsThreadLocalUnpacker) {
-            Tuple<Object, MessageUnpacker> tuple = messageUnpackerHolder.get();
-            if (tuple != null) {
-                if (tuple.first() instanceof byte[]) {
-                    // close() calls ArrayBufferInput.close() which sets buffer = null,
-                    // releasing the byte[] payload reference held by the unpacker's input.
-                    // The unpacker itself is kept alive for reuse on the next parse.
-                    tuple.second().close();
-                    messageUnpackerHolder.set(new Tuple<>(null, tuple.second()));
-                }
-                else if (StreamReadFeature.AUTO_CLOSE_SOURCE.enabledIn(_streamReadFeatures)) {
-                    // Stream is already closed above; release the reference so it doesn't
-                    // linger on the thread until the next parse.
-                    messageUnpackerHolder.set(new Tuple<>(null, tuple.second()));
-                }
-                // else: InputStream with AUTO_CLOSE_SOURCE disabled — keep the reference
-                // so the next parse on the same thread can detect same-stream reuse and
-                // avoid resetting the unpacker (which would discard its read-ahead buffer).
+        finally {
+            if (threadLocalUnpacker != null) {
+                threadLocalUnpacker.release(closeSource);
             }
         }
     }
@@ -723,16 +753,12 @@ public class MessagePackParser
         if (isClosed) {
             return;
         }
-        // Parsers are single-threaded by contract; close() is expected on the same
-        // thread that created the parser. Cross-thread close is not a supported use case.
+        isClosed = true;
         try {
             _closeInput();
         }
         catch (IOException e) {
             throw _wrapIOFailure(e);
-        }
-        finally {
-            isClosed = true;
         }
     }
 

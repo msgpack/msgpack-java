@@ -721,7 +721,8 @@ public class MessagePackParserTest
         JsonParser parser = new MessagePackMapper().createParser(out.toByteArray());
         assertEquals(JsonToken.START_OBJECT, parser.nextToken());
         assertEquals(JsonToken.PROPERTY_NAME, parser.nextToken());
-        assertNull(parser.currentName());
+        // databind takes a null name as the end of the object
+        assertEquals("null", parser.currentName());
         assertEquals(JsonToken.VALUE_NUMBER_INT, parser.nextToken());
         assertEquals(42, parser.getIntValue());
         assertEquals(JsonToken.END_OBJECT, parser.nextToken());
@@ -1516,7 +1517,7 @@ public class MessagePackParserTest
             assertEquals("foo", p.currentName());
             assertEquals(JsonToken.VALUE_NUMBER_INT, p.nextToken());
             assertEquals(JsonToken.PROPERTY_NAME, p.nextToken()); // Bug: NPE here
-            assertNull(p.currentName());
+            assertEquals("null", p.currentName());
             assertEquals(JsonToken.VALUE_NUMBER_INT, p.nextToken());
             assertEquals(JsonToken.END_OBJECT, p.nextToken());
         }
