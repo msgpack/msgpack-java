@@ -5,7 +5,7 @@ addSbtPlugin("com.github.sbt" % "sbt-pgp" % "2.4.0")
 addSbtPlugin("org.xerial.sbt" % "sbt-jcheckstyle" % "0.3.0")
 addSbtPlugin("com.github.sbt" % "sbt-osgi"        % "0.11.0-RC1")
 addSbtPlugin("org.scalameta"  % "sbt-scalafmt"    % "2.6.2")
-addSbtPlugin("com.github.sbt" % "sbt-dynver"      % "5.1.1")
+addSbtPlugin("com.github.sbt" % "sbt-dynver"      % "5.2.0")
 // Runs JUnit 5 tests. 0.17.0 and later use JUnit 6, which doesn't support JDK 8
 addSbtPlugin("com.github.sbt.junit" % "sbt-jupiter-interface" % "0.16.0")
 
